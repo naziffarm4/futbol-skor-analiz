@@ -851,9 +851,33 @@ def fetch_football_data_csv_text(
         return cache_file.read_text(encoding="utf-8"), f"cache:{cache_file.name}"
 
     primary_url = f"https://www.football-data.co.uk/mmz4281/{season_code}/{league_code}.csv"
-    archive_url = (
-        f"https://web.archive.org/web/2026id_/"
-        f"https://www.football-data.co.uk/mmz4281/{season_code}/{league_code}.csv"
+    candidate_urls: tuple[tuple[str, float], ...] = (
+        (primary_url, 4.5),
+        (
+            f"https://web.archive.org/web/2026id_/"
+            f"https://www.football-data.co.uk/mmz4281/{season_code}/{league_code}.csv",
+            20.0,
+        ),
+        (
+            f"https://web.archive.org/web/2025id_/"
+            f"https://www.football-data.co.uk/mmz4281/{season_code}/{league_code}.csv",
+            20.0,
+        ),
+        (
+            f"https://web.archive.org/web/2024id_/"
+            f"https://www.football-data.co.uk/mmz4281/{season_code}/{league_code}.csv",
+            20.0,
+        ),
+        (
+            f"https://web.archive.org/web/2023id_/"
+            f"https://www.football-data.co.uk/mmz4281/{season_code}/{league_code}.csv",
+            20.0,
+        ),
+        (
+            f"https://web.archive.org/web/2id_/"
+            f"https://www.football-data.co.uk/mmz4281/{season_code}/{league_code}.csv",
+            20.0,
+        ),
     )
 
     owns_client = client is None
@@ -865,7 +889,7 @@ def fetch_football_data_csv_text(
         follow_redirects=True,
     )
     try:
-        for candidate_url, req_timeout in ((primary_url, 4.5), (archive_url, 20.0)):
+        for candidate_url, req_timeout in candidate_urls:
             try:
                 resp = http.get(candidate_url, timeout=req_timeout)
                 if resp.status_code == 200 and "HomeTeam" in resp.text:

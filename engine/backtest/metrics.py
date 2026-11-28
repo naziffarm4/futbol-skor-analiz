@@ -29,6 +29,7 @@ ODDS_OVER25_PRIORITY: tuple[tuple[str, str, str], ...] = (
     ("P>2.5", "P<2.5", "Pinnacle-Open"),
     ("B365>2.5", "B365<2.5", "Bet365-Open"),
     ("Avg>2.5", "Avg<2.5", "MarketAvg-Open"),
+    ("BbAv>2.5", "BbAv<2.5", "BetbrainAvg-Open"),
 )
 
 
@@ -53,6 +54,9 @@ class MatchEvaluationRecord:
     ht_away_goals: int | None = None
     actual_ht_ft: str | None = None
     ht_ft_probs: dict[str, float] | None = None
+    p_btts_yes: float | None = None
+    home_played: int | None = None
+    away_played: int | None = None
 
     @property
     def season(self) -> str:
@@ -101,6 +105,12 @@ class ModelSummaryMetrics:
     ht_ft_top1_accuracy: float | None = None
     ht_ft_top3_accuracy: float | None = None
     ece_1x2: float = 0.0
+    btts_matches: int = 0
+    mean_pred_btts: float | None = None
+    actual_btts_rate: float = 0.0
+    brier_btts: float | None = None
+    log_loss_btts: float | None = None
+    accuracy_btts: float | None = None
 
 
 @dataclass(slots=True)
@@ -473,6 +483,47 @@ def summarize_records(
         )
         all_over_rate = sub_actual_rate
 
+    btts_records = [r for r in records if r.p_btts_yes is not None]
+    all_btts_rate = sum(1 for r in records if r.home_goals >= 1 and r.away_goals >= 1) / n
+    mean_pred_btts: float | None = None
+    btts_brier: float | None = None
+    btts_ll: float | None = None
+    btts_acc: float | None = None
+    if btts_records:
+        b_cnt = len(btts_records)
+        sub_btts_rate = (
+            sum(1 for r in btts_records if r.home_goals >= 1 and r.away_goals >= 1) / b_cnt
+        )
+        mean_pred_btts = sum(float(r.p_btts_yes or 0.0) for r in btts_records) / b_cnt
+        btts_brier = (
+            sum(
+                binary_brier_score(
+                    float(r.p_btts_yes or 0.0), r.home_goals >= 1 and r.away_goals >= 1
+                )
+                for r in btts_records
+            )
+            / b_cnt
+        )
+        btts_ll = (
+            sum(
+                binary_log_loss(
+                    float(r.p_btts_yes or 0.0), r.home_goals >= 1 and r.away_goals >= 1
+                )
+                for r in btts_records
+            )
+            / b_cnt
+        )
+        btts_acc = (
+            sum(
+                1
+                for r in btts_records
+                if (float(r.p_btts_yes or 0.0) >= 0.5)
+                == (r.home_goals >= 1 and r.away_goals >= 1)
+            )
+            / b_cnt
+        )
+        all_btts_rate = sub_btts_rate
+
     ht_ft_records = [
         r
         for r in records
@@ -545,6 +596,12 @@ def summarize_records(
         ht_ft_top1_accuracy=round(ht_ft_t1, 5) if ht_ft_t1 is not None else None,
         ht_ft_top3_accuracy=round(ht_ft_t3, 5) if ht_ft_t3 is not None else None,
         ece_1x2=ece_val,
+        btts_matches=len(btts_records),
+        mean_pred_btts=round(mean_pred_btts, 5) if mean_pred_btts is not None else None,
+        actual_btts_rate=round(all_btts_rate, 5),
+        brier_btts=round(btts_brier, 5) if btts_brier is not None else None,
+        log_loss_btts=round(btts_ll, 5) if btts_ll is not None else None,
+        accuracy_btts=round(btts_acc, 5) if btts_acc is not None else None,
     )
 
 
@@ -738,6 +795,77 @@ def paired_bootstrap_rps_diff(
             base.p_home, base.p_draw, base.p_away, base.home_goals, base.away_goals
         )
         diffs.append(rps_cand - rps_base)
+
+    m = len(diffs)
+    if m == 0:
+        return PairedBootstrapResult(
+            candidate_name=candidate_name,
+            baseline_name=baseline_name,
+            paired_matches=0,
+            mean_delta_rps=0.0,
+            ci_low=0.0,
+            ci_high=0.0,
+            p_value_two_sided=1.0,
+            significant_95=False,
+            n_boot=n_boot,
+            seed=seed,
+        )
+
+    mean_delta = sum(diffs) / m
+    rng = random.Random(seed)
+    boot_means = sorted(sum(rng.choices(diffs, k=m)) / m for _ in range(n_boot))
+    ci_low = _linear_percentile(boot_means, 0.025)
+    ci_high = _linear_percentile(boot_means, 0.975)
+
+    le_zero = sum(1 for v in boot_means if v <= 0.0) / n_boot
+    ge_zero = sum(1 for v in boot_means if v >= 0.0) / n_boot
+    p_val = min(1.0, 2.0 * min(le_zero, ge_zero))
+    sig = (ci_high < 0.0) or (ci_low > 0.0)
+
+    return PairedBootstrapResult(
+        candidate_name=candidate_name,
+        baseline_name=baseline_name,
+        paired_matches=m,
+        mean_delta_rps=round(mean_delta, 6),
+        ci_low=round(ci_low, 6),
+        ci_high=round(ci_high, 6),
+        p_value_two_sided=round(p_val, 4),
+        significant_95=sig,
+        n_boot=n_boot,
+        seed=seed,
+    )
+
+
+def paired_bootstrap_log_loss_diff(
+    candidate_records: Sequence[MatchEvaluationRecord],
+    baseline_records: Sequence[MatchEvaluationRecord],
+    *,
+    candidate_name: str = "Aday Model",
+    baseline_name: str = "Baz Model",
+    n_boot: int = 1000,
+    seed: int = 42,
+) -> PairedBootstrapResult:
+    """Aynı maçlar üzerinde ΔLog-Loss = LL(aday) - LL(baz) için %95 eşleştirilmiş bootstrap CI üretir."""
+    if n_boot < 1:
+        raise ValueError("n_boot en az 1 olmalıdır.")
+
+    base_map = {
+        (r.league_code, r.season_code, r.match_date, r.home_team, r.away_team): r
+        for r in baseline_records
+    }
+    diffs: list[float] = []
+    for cand in candidate_records:
+        key = (cand.league_code, cand.season_code, cand.match_date, cand.home_team, cand.away_team)
+        base = base_map.get(key)
+        if base is None:
+            continue
+        ll_cand = multiclass_log_loss(
+            cand.p_home, cand.p_draw, cand.p_away, cand.home_goals, cand.away_goals
+        )
+        ll_base = multiclass_log_loss(
+            base.p_home, base.p_draw, base.p_away, base.home_goals, base.away_goals
+        )
+        diffs.append(ll_cand - ll_base)
 
     m = len(diffs)
     if m == 0:

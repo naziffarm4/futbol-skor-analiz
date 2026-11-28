@@ -189,8 +189,8 @@ class MatchOutcomeSummaryCard extends StatelessWidget {
                 ),
               ],
             ),
-            if (prediction.marketBlended) ...[
-              const SizedBox(height: 8),
+            const SizedBox(height: 8),
+            if (prediction.marketBlended)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
                 decoration: BoxDecoration(
@@ -222,8 +222,41 @@ class MatchOutcomeSummaryCard extends StatelessWidget {
                     ),
                   ],
                 ),
+              )
+            else
+              Container(
+                key: const ValueKey('pure_model_badge'),
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                decoration: BoxDecoration(
+                  color: AppColors.neonGreen.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: AppColors.neonGreen.withValues(alpha: 0.42),
+                  ),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.verified_outlined,
+                      size: 13,
+                      color: AppColors.neonGreen,
+                    ),
+                    SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        'Saf Model • Dixon-Coles MLE',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: AppColors.neonGreen,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ],
             const SizedBox(height: 14),
             Row(
               children: [
@@ -446,6 +479,317 @@ class _BinaryMarketTile extends StatelessWidget {
             ],
           ),
         ],
+      ),
+    );
+  }
+}
+
+class MarketComparisonCard extends StatelessWidget {
+  final PredictionModel prediction;
+  final MarketComparisonModel comparison;
+
+  const MarketComparisonCard({
+    super.key,
+    required this.prediction,
+    required this.comparison,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final over25MarketText = comparison.pOver25Text;
+    final effectiveEdgeOver25 = comparison.pOver25 != null
+        ? (comparison.edgeOver25 ?? (prediction.pOver25 - comparison.pOver25!))
+        : null;
+
+    return Card(
+      key: const ValueKey('market_comparison_card'),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(
+                  Icons.compare_arrows_rounded,
+                  color: AppColors.neonBlue,
+                  size: 19,
+                ),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Piyasa Kıyas / Fark (Value)',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: AppColors.textPrimary,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                if (comparison.bookmakerCount > 0) ...[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.neonBlue.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: AppColors.neonBlue.withValues(alpha: 0.42),
+                      ),
+                    ),
+                    child: Text(
+                      '${comparison.bookmakerCount} kaynak',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: AppColors.neonBlue,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Modele karıştırılmaz • Saf Model vs Piyasa konsensüsü',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: _MarketComparisonCell(
+                    label: 'MS 1',
+                    modelText: prediction.pHomeText,
+                    marketText: comparison.pHomeText,
+                    edge: comparison.edgeHome,
+                    edgeText: comparison.edgeHomeText,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _MarketComparisonCell(
+                    label: 'MS X',
+                    modelText: prediction.pDrawText,
+                    marketText: comparison.pDrawText,
+                    edge: comparison.edgeDraw,
+                    edgeText: comparison.edgeDrawText,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _MarketComparisonCell(
+                    label: 'MS 2',
+                    modelText: prediction.pAwayText,
+                    marketText: comparison.pAwayText,
+                    edge: comparison.edgeAway,
+                    edgeText: comparison.edgeAwayText,
+                  ),
+                ),
+              ],
+            ),
+            if (over25MarketText != null && effectiveEdgeOver25 != null) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: AppColors.cardElevated.withValues(alpha: 0.65),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.border),
+                ),
+                child: Row(
+                  children: [
+                    const Text(
+                      '2.5 Üst',
+                      style: TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          'Model: ${prediction.pOver25Text} • Piyasa: $over25MarketText',
+                          style: const TextStyle(
+                            color: AppColors.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    _EdgeBadge(
+                      edge: effectiveEdgeOver25,
+                      text: MarketComparisonModel.formatEdgePoints(
+                        effectiveEdgeOver25,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MarketComparisonCell extends StatelessWidget {
+  final String label;
+  final String modelText;
+  final String marketText;
+  final double edge;
+  final String edgeText;
+
+  const _MarketComparisonCell({
+    required this.label,
+    required this.modelText,
+    required this.marketText,
+    required this.edge,
+    required this.edgeText,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+      decoration: BoxDecoration(
+        color: AppColors.cardElevated.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              label,
+              style: const TextStyle(
+                color: AppColors.textPrimary,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+          const SizedBox(height: 4),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              'Model: $modelText',
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          const SizedBox(height: 2),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              'Piyasa: $marketText',
+              style: const TextStyle(
+                color: AppColors.textPrimary,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: _EdgeBadge(edge: edge, text: edgeText),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _EdgeBadge extends StatelessWidget {
+  final double edge;
+  final String text;
+
+  const _EdgeBadge({
+    required this.edge,
+    required this.text,
+  });
+
+  static (Color, Color, Color) _colorsForEdge(double edge) {
+    if (edge >= 0.02) {
+      return (
+        AppColors.neonGreen,
+        AppColors.neonGreen.withValues(alpha: 0.14),
+        AppColors.neonGreen.withValues(alpha: 0.45),
+      );
+    }
+    if (edge <= -0.02) {
+      return (
+        AppColors.neonOrange,
+        AppColors.neonOrange.withValues(alpha: 0.14),
+        AppColors.neonOrange.withValues(alpha: 0.42),
+      );
+    }
+    if (edge < -0.0005) {
+      return (
+        AppColors.textSecondary,
+        AppColors.surface.withValues(alpha: 0.75),
+        AppColors.border,
+      );
+    }
+    if (edge > 0.0005) {
+      return (
+        AppColors.neonBlue,
+        AppColors.neonBlue.withValues(alpha: 0.12),
+        AppColors.neonBlue.withValues(alpha: 0.35),
+      );
+    }
+    return (
+      AppColors.textMuted,
+      AppColors.surface.withValues(alpha: 0.65),
+      AppColors.border,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final (fg, bg, border) = _colorsForEdge(edge);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: border),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: fg,
+          fontSize: 11,
+          fontWeight: FontWeight.w800,
+        ),
       ),
     );
   }

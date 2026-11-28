@@ -15,14 +15,30 @@ from supabase import Client
 
 from engine.config import LeagueId
 from engine.db.client import DatabaseConfigError, execute_query, get_supabase_client
-from engine.models.schemas import Injury, Match, MatchStatus, Prediction, Team, TeamAnalysis
+from engine.models.schemas import (
+    Injury,
+    MarketComparison,
+    Match,
+    MatchStatus,
+    Prediction,
+    Team,
+    TeamAnalysis,
+)
 from engine.predictors.analyst import generate_match_analysis_texts
-from engine.predictors.poisson import PoissonPredictionResult, predict_score_distribution
+from engine.predictors.dc_fit import build_dc_samples_from_matches, fit_dixon_coles_mle
+from engine.predictors.poisson import (
+    DEFAULT_DIXON_COLES_RHO,
+    PoissonPredictionResult,
+    _round_basis_points,
+    predict_score_distribution,
+)
 from engine.predictors.ratings import (
     DEFAULT_TIME_DECAY_XI,
     TeamRatingProfile,
+    apply_injuries_to_profile,
     build_team_ratings,
-    calculate_league_baseline,
+    defense_vulnerability_to_rating,
+    offense_ratio_to_rating,
 )
 from engine.scrapers.fixtures import select_next_round
 
@@ -71,7 +87,7 @@ def _norm_team_name(raw: str) -> str:
     return _NON_ALNUM_RE.sub(" ", ascii_only).strip()
 
 
-def _coerce_market_probs_entry(raw_entry: Any) -> dict[str, float] | None:
+def _coerce_market_probs_entry(raw_entry: Any) -> dict[str, Any] | None:
     if raw_entry is None:
         return None
     if isinstance(raw_entry, (tuple, list)) and len(raw_entry) >= 3:
@@ -81,7 +97,7 @@ def _coerce_market_probs_entry(raw_entry: Any) -> dict[str, float] | None:
             return None
         if th > 0.0 and td > 0.0 and ta > 0.0 and math.isfinite(th + td + ta):
             ts = th + td + ta
-            return {"p_home": th / ts, "p_draw": td / ts, "p_away": ta / ts}
+            return {"p_home": th / ts, "p_draw": td / ts, "p_away": ta / ts, "bookmaker_count": 0}
         return None
 
     def _read(*keys: str) -> float | None:
@@ -112,7 +128,14 @@ def _coerce_market_probs_entry(raw_entry: Any) -> dict[str, float] | None:
         return None
 
     s = ph + pd + pa
-    out: dict[str, float] = {"p_home": ph / s, "p_draw": pd / s, "p_away": pa / s}
+    bm_raw = _read("bookmaker_count", "bookmakers_count")
+    bm_count = max(0, int(round(bm_raw))) if bm_raw is not None else 0
+    out: dict[str, Any] = {
+        "p_home": ph / s,
+        "p_draw": pd / s,
+        "p_away": pa / s,
+        "bookmaker_count": bm_count,
+    }
     po25 = _read("p_over25", "over_25_prob", "over25_prob", "p_over_2_5")
     if po25 is None:
         oo = _read("over25_odd", "odd_over25")
@@ -135,7 +158,7 @@ def _resolve_match_market_probs(
     resolved_id: int,
     home_name: str,
     away_name: str,
-) -> dict[str, float] | None:
+) -> dict[str, Any] | None:
     if not market_odds:
         return None
 
@@ -275,7 +298,7 @@ class PredictionService:
         round_filter: int | None = None,
         only_next_round: bool = False,
         persist: bool = False,
-        rho: float = -0.10,
+        rho: float | None = None,
         time_decay_xi: float | None = None,
         market_blend_alpha: float | None = None,
     ) -> PredictionServiceResult:
@@ -330,7 +353,11 @@ class PredictionService:
             lg_metrics = _resolve_league_team_metrics(team_metrics, lg_team_ids, team_names)
 
             effective_xi = DEFAULT_TIME_DECAY_XI if time_decay_xi is None else time_decay_xi
-            baseline = calculate_league_baseline(lg_finished, time_decay_xi=effective_xi)
+            dc_samples = build_dc_samples_from_matches(lg_finished, time_decay_xi=effective_xi)
+            dc_params = fit_dixon_coles_mle(
+                dc_samples,
+                team_ids=sorted(lg_team_ids),
+            )
             profiles = build_team_ratings(
                 lg_all_matches,
                 lg_injuries,
@@ -338,6 +365,32 @@ class PredictionService:
                 team_metrics=lg_metrics,
                 time_decay_xi=effective_xi,
             )
+
+            if len(lg_finished) >= 6:
+                dc_home_adv = round(math.exp(max(-1.0, min(1.0, dc_params.gamma))), 4)
+                for tid, prof in profiles.items():
+                    alpha_i = dc_params.attack.get(tid, dc_params.default_attack)
+                    beta_i = dc_params.defense.get(tid, dc_params.default_defense)
+                    att_ratio = round(math.exp(max(-2.5, min(2.5, alpha_i))), 4)
+                    concede_ratio = round(math.exp(max(-2.5, min(2.5, -beta_i))), 4)
+                    prof.base_attack = att_ratio
+                    prof.home_attack = att_ratio
+                    prof.away_attack = att_ratio
+                    prof.base_defense = concede_ratio
+                    prof.home_defense = concede_ratio
+                    prof.away_defense = concede_ratio
+                    prof.home_advantage = dc_home_adv
+                    prof.base_offense_rating = offense_ratio_to_rating(att_ratio)
+                    prof.base_defense_rating = defense_vulnerability_to_rating(concede_ratio)
+                    apply_injuries_to_profile(prof, list(prof.injuries))
+
+            effective_rho = (
+                float(rho)
+                if rho is not None
+                else (dc_params.rho if len(lg_finished) >= 20 else DEFAULT_DIXON_COLES_RHO)
+            )
+            avg_home_dc = round(math.exp(max(-2.0, min(2.0, dc_params.mu0 + dc_params.gamma))), 4)
+            avg_away_dc = round(math.exp(max(-2.0, min(2.0, dc_params.mu0))), 4)
 
             db_id_lookup = (
                 self._backfill_missing_match_ids(client, lid, lg_scheduled)
@@ -369,15 +422,26 @@ class PredictionService:
                     away_name=away_name,
                 )
 
+                lam_dc, mu_dc = dc_params.fitted_expected_goals(
+                    match.home_team_id,
+                    match.away_team_id,
+                    home_attack_mult=1.0 - home_prof.injury_attack_degradation,
+                    away_defense_mult=1.0 + away_prof.injury_defense_degradation,
+                    away_attack_mult=1.0 - away_prof.injury_attack_degradation,
+                    home_defense_mult=1.0 + home_prof.injury_defense_degradation,
+                )
+
                 poisson_res = predict_score_distribution(
                     home_attack=home_prof.adjusted_home_attack,
                     away_defense=away_prof.adjusted_away_defense,
                     away_attack=away_prof.adjusted_away_attack,
                     home_defense=home_prof.adjusted_home_defense,
-                    avg_home_goals=baseline.avg_home_goals,
-                    avg_away_goals=baseline.avg_away_goals,
+                    avg_home_goals=avg_home_dc,
+                    avg_away_goals=avg_away_dc,
+                    expected_home_goals_override=lam_dc,
+                    expected_away_goals_override=mu_dc,
                     sample_matches=sample_depth,
-                    rho=rho,
+                    rho=effective_rho,
                     home_ht_attack_share=home_prof.first_half_attack_share,
                     away_ht_concede_share=away_prof.first_half_concede_share,
                     away_ht_attack_share=away_prof.first_half_attack_share,
@@ -385,6 +449,39 @@ class PredictionService:
                     market_probs=match_market_probs,
                     market_blend_alpha=market_blend_alpha,
                 )
+
+                market_comp: MarketComparison | None = None
+                if match_market_probs is not None:
+                    bp_mh, bp_md, bp_ma = _round_basis_points(
+                        (
+                            float(match_market_probs["p_home"]),
+                            float(match_market_probs["p_draw"]),
+                            float(match_market_probs["p_away"]),
+                        ),
+                        10000,
+                        (0, 1, 2),
+                    )
+                    m_ph = round(bp_mh / 10000.0, 4)
+                    m_pd = round(bp_md / 10000.0, 4)
+                    m_pa = round(bp_ma / 10000.0, 4)
+                    raw_m_o25 = match_market_probs.get("p_over25")
+                    m_po25 = round(float(raw_m_o25), 4) if raw_m_o25 is not None else None
+                    bm_count = max(0, int(match_market_probs.get("bookmaker_count", 0)))
+                    market_comp = MarketComparison(
+                        p_home=m_ph,
+                        p_draw=m_pd,
+                        p_away=m_pa,
+                        p_over25=m_po25,
+                        bookmaker_count=bm_count,
+                        edge_home=round(poisson_res.home_win_prob - m_ph, 4),
+                        edge_draw=round(poisson_res.draw_prob - m_pd, 4),
+                        edge_away=round(poisson_res.away_win_prob - m_pa, 4),
+                        edge_over25=(
+                            round(poisson_res.over_25_prob - m_po25, 4)
+                            if m_po25 is not None
+                            else None
+                        ),
+                    )
 
                 texts = generate_match_analysis_texts(
                     home_name=home_name,
@@ -416,6 +513,7 @@ class PredictionService:
                     p_btts_no=poisson_res.btts_no_prob,
                     market_blended=poisson_res.market_blended,
                     market_blend_weight=poisson_res.market_blend_weight,
+                    market_comparison=market_comp,
                 )
                 analysis = TeamAnalysis(
                     match_id=resolved_id,

@@ -8,6 +8,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
+
 from engine.backtest.metrics import (
     CalibrationBucket,
     FavoriteSliceMetrics,
@@ -34,6 +36,13 @@ from engine.backtest.runner import (
     parse_historical_csv,
     run_walk_forward,
 )
+from engine.backtest.v4_holdout import (
+    V4_DEFAULT_HOLDOUT_SEASONS,
+    V4_DEFAULT_SEASONS,
+    V4_DEFAULT_SELECTION_SEASONS,
+    render_v4_markdown_report,
+    run_holdout_v4_evaluation,
+)
 from engine.models.schemas import ALL_HT_FT_CODES
 from engine.predictors.poisson import (
     DEFAULT_MARKET_BLEND_ALPHA,
@@ -41,6 +50,7 @@ from engine.predictors.poisson import (
     _round_basis_points,
 )
 from engine.predictors.ratings import DEFAULT_TIME_DECAY_XI
+from engine.scrapers.base import build_browser_headers
 
 ABLATION_LABELS_TR: dict[str, str] = {
     MODEL_POST_FIX: "1. Baz Post-Fix (ξ=0, α=0)",
@@ -64,6 +74,7 @@ DEFAULT_ALPHA_GRID: tuple[float, ...] = (
 )
 DEFAULT_SELECTION_SEASONS: tuple[str, ...] = ("2425", "2526")
 DEFAULT_HOLDOUT_SEASONS: tuple[str, ...] = ("2627",)
+V3_LEGACY_HYBRID_ALPHA: float = 0.65
 HONEST_VALUE_NOTE_TR = (
     "Harman modeli piyasaya yaklaştırıyor; saf piyasa kapanışını geçme iddiası yok, "
     "asıl katma değer şeffaf 9'lu İY/MS dağılımı + canlı sakatlık + Türkçe taktiksel analiz."
@@ -588,7 +599,7 @@ def run_holdout_v3_evaluation(
     selection_seasons: Sequence[str] = DEFAULT_SELECTION_SEASONS,
     holdout_seasons: Sequence[str] = DEFAULT_HOLDOUT_SEASONS,
     warmup_matches: int = 30,
-    production_alpha: float = DEFAULT_MARKET_BLEND_ALPHA,
+    production_alpha: float = V3_LEGACY_HYBRID_ALPHA,
     xi_grid: Sequence[float] = DEFAULT_XI_GRID,
     alpha_grid: Sequence[float] = DEFAULT_ALPHA_GRID,
     bootstrap_samples: int = 1000,
@@ -1546,8 +1557,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--seasons",
         nargs="+",
-        default=["2425", "2526", "2627"],
-        help="Canlı/arşiv CSV çekiminde kullanılacak sezon kodları (varsayılan: 2425 2526 2627).",
+        default=None,
+        help="Canlı/arşiv CSV çekiminde kullanılacak sezon kodları (v1-v3: 2425..2627, holdout-v4: 1617..2627).",
     )
     parser.add_argument(
         "--leagues",
@@ -1568,6 +1579,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Üretilen Markdown raporunun kaydedileceği dosya yolu.",
     )
     parser.add_argument(
+        "--mode",
+        choices=("v1", "v2", "v3", "holdout-v4"),
+        default=None,
+        help="Çalıştırılacak backtest protokolü (ör. holdout-v4).",
+    )
+    parser.add_argument(
         "--v2",
         action="store_true",
         help="GÖREV-13 Faz 2 ablasyon, 9'lu İY/MS ve hiperparametre ızgara raporunu (v2) üretir.",
@@ -1578,16 +1595,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="GÖREV-14 Hold-Out (2425+2526 vs 2627), Bootstrap CI ve Power de-vigging raporunu (v3) üretir.",
     )
     parser.add_argument(
+        "--v4",
+        action="store_true",
+        help="GÖREV-15 10+ sezon Dixon-Coles MLE, Elo ve %100 saf model Hold-Out raporunu (v4) üretir.",
+    )
+    parser.add_argument(
         "--selection-seasons",
         nargs="+",
-        default=list(DEFAULT_SELECTION_SEASONS),
-        help="v3 modunda hiperparametre seçimi yapılacak sezon kodları (varsayılan: 2425 2526).",
+        default=None,
+        help="Hold-out modlarında hiperparametre seçimi yapılacak sezon kodları.",
     )
     parser.add_argument(
         "--holdout-seasons",
         nargs="+",
-        default=list(DEFAULT_HOLDOUT_SEASONS),
-        help="v3 modunda hiç görülmemiş test (hold-out) sezon kodları (varsayılan: 2627).",
+        default=None,
+        help="Hold-out modlarında hiç görülmemiş test sezon kodları.",
     )
     parser.add_argument(
         "--bootstrap-samples",
@@ -1610,7 +1632,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--alpha",
         type=float,
-        default=DEFAULT_MARKET_BLEND_ALPHA,
+        default=None,
         help=f"Piyasa harmanlama ağırlığı (varsayılan: {DEFAULT_MARKET_BLEND_ALPHA}).",
     )
     return parser
@@ -1619,6 +1641,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+
+    is_v4 = args.mode == "holdout-v4" or bool(args.v4)
+    is_v3 = (args.mode == "v3" or bool(args.v3)) and not is_v4
+    is_v2 = (args.mode == "v2" or bool(args.v2)) and not (is_v4 or is_v3)
+
+    active_seasons: Sequence[str] = (
+        args.seasons
+        if args.seasons is not None
+        else (V4_DEFAULT_SEASONS if is_v4 else ("2425", "2526", "2627"))
+    )
 
     all_matches: list[HistoricalCsvMatch] = []
     all_matches_prop: list[HistoricalCsvMatch] = []
@@ -1632,7 +1664,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             all_matches.extend(
                 parse_historical_csv(csv_text, season_code=s_code, devig_method="power")
             )
-            if args.v3:
+            if is_v3:
                 all_matches_prop.extend(
                     parse_historical_csv(
                         csv_text, season_code=s_code, devig_method="proportional"
@@ -1640,39 +1672,92 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             sources_used.append(str(p))
     else:
-        for season in args.seasons:
-            s_clean = season.strip()
-            for lg in args.leagues:
-                lg_code = lg.strip().upper()
-                csv_text, src = fetch_football_data_csv_text(s_clean, lg_code)
-                all_matches.extend(
-                    parse_historical_csv(
-                        csv_text,
-                        default_league_code=lg_code,
-                        season_code=s_clean,
-                        devig_method="power",
+        with httpx.Client(
+            headers=build_browser_headers(
+                referer="https://www.football-data.co.uk/",
+                accept_language="en-GB,en;q=0.9",
+            ),
+            follow_redirects=True,
+        ) as http_client:
+            for season in active_seasons:
+                s_clean = season.strip()
+                for lg in args.leagues:
+                    lg_code = lg.strip().upper()
+                    csv_text, src = fetch_football_data_csv_text(
+                        s_clean, lg_code, client=http_client
                     )
-                )
-                if args.v3:
-                    all_matches_prop.extend(
+                    all_matches.extend(
                         parse_historical_csv(
                             csv_text,
                             default_league_code=lg_code,
                             season_code=s_clean,
-                            devig_method="proportional",
+                            devig_method="power",
                         )
                     )
-                sources_used.append(src)
+                    if is_v3:
+                        all_matches_prop.extend(
+                            parse_historical_csv(
+                                csv_text,
+                                default_league_code=lg_code,
+                                season_code=s_clean,
+                                devig_method="proportional",
+                            )
+                        )
+                    sources_used.append(src)
 
     warmup_val = max(1, args.warmup)
-    if args.v3:
+    if is_v4:
+        sel_seasons = (
+            args.selection_seasons
+            if args.selection_seasons is not None
+            else list(V4_DEFAULT_SELECTION_SEASONS)
+        )
+        ho_seasons = (
+            args.holdout_seasons
+            if args.holdout_seasons is not None
+            else list(V4_DEFAULT_HOLDOUT_SEASONS)
+        )
+        v4_eval = run_holdout_v4_evaluation(
+            all_matches,
+            selection_seasons=sel_seasons,
+            holdout_seasons=ho_seasons,
+            first_season_warmup=warmup_val,
+            bootstrap_samples=max(10, args.bootstrap_samples),
+            bootstrap_seed=args.bootstrap_seed,
+            sources_used=sources_used,
+        )
+        report_md = render_v4_markdown_report(v4_eval)
+        if args.output:
+            out_path = Path(args.output)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(report_md, encoding="utf-8")
+            print(
+                f"Backtest v4 raporu yazıldı: {out_path} "
+                f"(toplam={v4_eval.total_parsed_matches}, holdout={v4_eval.holdout_parsed_matches} maç)"
+            )
+        else:
+            sys.stdout.buffer.write((report_md + "\n").encode("utf-8", errors="replace"))
+        return 0
+
+    if is_v3:
+        sel_v3 = (
+            args.selection_seasons
+            if args.selection_seasons is not None
+            else list(DEFAULT_SELECTION_SEASONS)
+        )
+        ho_v3 = (
+            args.holdout_seasons
+            if args.holdout_seasons is not None
+            else list(DEFAULT_HOLDOUT_SEASONS)
+        )
+        alpha_v3 = V3_LEGACY_HYBRID_ALPHA if args.alpha is None else args.alpha
         v3_eval = run_holdout_v3_evaluation(
             all_matches,
             matches_proportional=all_matches_prop,
-            selection_seasons=args.selection_seasons,
-            holdout_seasons=args.holdout_seasons,
+            selection_seasons=sel_v3,
+            holdout_seasons=ho_v3,
             warmup_matches=warmup_val,
-            production_alpha=args.alpha,
+            production_alpha=alpha_v3,
             bootstrap_samples=max(10, args.bootstrap_samples),
             bootstrap_seed=args.bootstrap_seed,
             sources_used=sources_used,
@@ -1691,14 +1776,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stdout.buffer.write((report_md + "\n").encode("utf-8", errors="replace"))
         return 0
 
+    alpha_wf = DEFAULT_MARKET_BLEND_ALPHA if args.alpha is None else args.alpha
     wf_result = run_walk_forward(
         all_matches,
         warmup_matches=warmup_val,
         time_decay_xi=args.xi,
-        market_blend_alpha=args.alpha,
+        market_blend_alpha=alpha_wf,
         sources_used=sources_used,
     )
-    if args.v2:
+    if is_v2:
         xi_rows, alpha_rows = evaluate_hyperparameter_grids(
             all_matches,
             warmup_matches=warmup_val,

@@ -234,16 +234,20 @@ class MarketBlendAndTimeDecayTests(unittest.TestCase):
                 self.assertEqual(res.market_blend_weight, 0.0)
             else:
                 expected_w = DEFAULT_MARKET_BLEND_ALPHA if alpha is None else alpha
-                self.assertTrue(res.market_blended)
-                self.assertAlmostEqual(res.market_blend_weight, expected_w, places=4)
-                expected_clarity = round(
-                    1.0
-                    - normalized_shannon_entropy_1x2(
-                        res.home_win_prob, res.draw_prob, res.away_win_prob
-                    ),
-                    4,
-                )
-                self.assertAlmostEqual(res.confidence_rate, expected_clarity, delta=0.001)
+                if expected_w <= 0.0:
+                    self.assertFalse(res.market_blended)
+                    self.assertEqual(res.market_blend_weight, 0.0)
+                else:
+                    self.assertTrue(res.market_blended)
+                    self.assertAlmostEqual(res.market_blend_weight, expected_w, places=4)
+                    expected_clarity = round(
+                        1.0
+                        - normalized_shannon_entropy_1x2(
+                            res.home_win_prob, res.draw_prob, res.away_win_prob
+                        ),
+                        4,
+                    )
+                    self.assertAlmostEqual(res.confidence_rate, expected_clarity, delta=0.001)
 
     def test_service_market_key_resolution_db_stripping_and_bulletin_contract(self) -> None:
         teams = [
@@ -303,15 +307,18 @@ class MarketBlendAndTimeDecayTests(unittest.TestCase):
                 "p_draw": 0.26,
                 "p_away": 0.50,
                 "p_over25": 0.63,
+                "bookmakers_count": 12,
             },
             202: {
                 "p_home": 0.56,
                 "p_draw": 0.25,
                 "p_away": 0.19,
                 "p_over25": 0.54,
+                "bookmaker_count": 9,
             },
         }
 
+        self.assertEqual(DEFAULT_MARKET_BLEND_ALPHA, 0.0)
         svc_res = run_prediction_pipeline(
             matches=matches,
             teams=teams,
@@ -323,14 +330,23 @@ class MarketBlendAndTimeDecayTests(unittest.TestCase):
 
         for bundle in svc_res.bundles:
             pred: Prediction = bundle.prediction
-            self.assertTrue(pred.market_blended)
-            self.assertAlmostEqual(pred.market_blend_weight, DEFAULT_MARKET_BLEND_ALPHA, places=4)
+            # Varsayılan üretim modunda saf istatistiksel model korunur (market_blended=False)
+            self.assertFalse(pred.market_blended)
+            self.assertEqual(pred.market_blend_weight, 0.0)
+            self.assertIsNotNone(pred.market_comparison)
+            assert pred.market_comparison is not None
+            self.assertGreater(pred.market_comparison.bookmaker_count, 0)
+            self.assertAlmostEqual(
+                pred.market_comparison.edge_home,
+                round(pred.p_home - pred.market_comparison.p_home, 4),
+                places=4,
+            )
             self.assertEqual(len(pred.all_ht_ft_json), 9)
             self.assertAlmostEqual(pred.p_home + pred.p_draw + pred.p_away, 1.0, delta=1e-4)
             self.assertAlmostEqual(pred.p_over25 + pred.p_under25, 1.0, delta=1e-4)
             self.assertAlmostEqual(pred.p_btts_yes + pred.p_btts_no, 1.0, delta=1e-4)
 
-            # to_db_payload tüm yeni _non_db_fields alanlarını ayıklamalı
+            # to_db_payload tüm _non_db_fields alanlarını (market_comparison dahil) ayıklamalı
             db_payload = pred.to_db_payload()
             for stripped_field in (
                 "all_ht_ft_json",
@@ -343,17 +359,33 @@ class MarketBlendAndTimeDecayTests(unittest.TestCase):
                 "p_btts_no",
                 "market_blended",
                 "market_blend_weight",
+                "market_comparison",
             ):
                 self.assertNotIn(stripped_field, db_payload)
 
-            # Türkçe analiz metinleri 2.5 Üst / KG Var ve piyasa kıyaslamasını doğal biçimde içermeli
+            # Türkçe analiz metinleri saf istatistiksel analiz + modele karıştırılmayan tek cümle kıyas notu içermeli
             self.assertIn("2.5 Üst", bundle.team_analysis.match_overview_text)
             self.assertIn("KG Var", bundle.team_analysis.match_overview_text)
-            self.assertIn("piyasa beklentisi", bundle.team_analysis.match_overview_text)
-            self.assertIn("Poisson modeli", bundle.team_analysis.ht_ft_reasoning_text)
-            self.assertIn("piyasa beklentisi", bundle.team_analysis.ht_ft_reasoning_text)
+            self.assertIn(
+                "Piyasa kıyas notu (modele karıştırılmaz):",
+                bundle.team_analysis.match_overview_text,
+            )
+            self.assertNotIn("piyasa", bundle.team_analysis.ht_ft_reasoning_text.casefold())
 
-        # Bülten JSON sözleşmesi tüm yeni tahmin anahtarlarını eksiksiz üretmeli
+        # Açık market_blend_alpha=0.5 verildiğinde opsiyonel harmanlama hala çalışmalı
+        opt_blend_res = run_prediction_pipeline(
+            matches=matches,
+            teams=teams,
+            market_odds=market_odds,
+            market_blend_alpha=0.5,
+            persist=False,
+        )
+        assert not isinstance(opt_blend_res, dict)
+        for pred_opt in opt_blend_res.predictions:
+            self.assertTrue(pred_opt.market_blended)
+            self.assertAlmostEqual(pred_opt.market_blend_weight, 0.5, places=4)
+
+        # Bülten JSON sözleşmesi saf model alanlarını ve market_comparison nesnesini eksiksiz üretmeli
         mock_pipeline = MagicMock()
         meta = LEAGUES[LeagueId.SUPER_LIG]
         mock_lg_res = MagicMock()
@@ -377,7 +409,6 @@ class MarketBlendAndTimeDecayTests(unittest.TestCase):
             ingestion_pipeline=mock_pipeline,
             prediction_service=PredictionService(),
         )
-        # Piyasa harmanlı tahmin paketlerini bültene bağlayıp sözleşmeyi doğrula
         cycle.prediction = svc_res
         bulletin = build_bulletin_payload(cycle)
         emitted_matches = bulletin["leagues"][0]["matches"]
@@ -385,7 +416,11 @@ class MarketBlendAndTimeDecayTests(unittest.TestCase):
         for m_dict in emitted_matches:
             p_dict = m_dict["prediction"]
             self.assertEqual(len(p_dict["all_ht_ft_json"]), 9)
-            self.assertTrue(p_dict["market_blended"])
+            self.assertFalse(p_dict["market_blended"])
+            self.assertEqual(p_dict["market_blend_weight"], 0.0)
+            self.assertIsInstance(p_dict["market_comparison"], dict)
+            self.assertIn("edge_home", p_dict["market_comparison"])
+            self.assertGreater(p_dict["market_comparison"]["bookmaker_count"], 0)
             self.assertAlmostEqual(
                 p_dict["p_home"] + p_dict["p_draw"] + p_dict["p_away"], 1.0, delta=1e-4
             )
@@ -394,45 +429,46 @@ class MarketBlendAndTimeDecayTests(unittest.TestCase):
 
     def test_analyst_market_agreement_vs_divergence_sentences(self) -> None:
         prof = build_team_ratings([], team_ids=[1, 2])
-        agree_mkt = {"p_home": 0.58, "p_draw": 0.24, "p_away": 0.18}
-        diverge_mkt = {"p_home": 0.18, "p_draw": 0.24, "p_away": 0.58}
+        under_mkt = {"p_home": 0.40, "p_draw": 0.30, "p_away": 0.30}
+        over_mkt = {"p_home": 0.85, "p_draw": 0.10, "p_away": 0.05}
 
-        res_agree = predict_score_distribution(
+        res_under = predict_score_distribution(
             home_attack=1.40,
             away_defense=1.10,
             away_attack=0.80,
             home_defense=0.90,
-            market_probs=agree_mkt,
+            market_probs=under_mkt,
         )
-        txt_agree = generate_match_analysis_texts(
+        txt_under = generate_match_analysis_texts(
             home_name="Galatasaray",
             away_name="Konyaspor",
             home_profile=prof[1],
             away_profile=prof[2],
-            poisson_result=res_agree,
-            market_probs=agree_mkt,
+            poisson_result=res_under,
+            market_probs=under_mkt,
         )
-        self.assertIn("uzlaşarak", txt_agree.match_overview_text)
-        self.assertIn("örtüşüyor", txt_agree.ht_ft_reasoning_text)
+        self.assertIn("Piyasa kıyas notu (modele karıştırılmaz):", txt_under.match_overview_text)
+        self.assertIn("model farkı: +", txt_under.match_overview_text)
+        self.assertNotIn("piyasa", txt_under.ht_ft_reasoning_text.casefold())
 
-        res_diverge = predict_score_distribution(
+        res_over = predict_score_distribution(
             home_attack=1.40,
             away_defense=1.10,
             away_attack=0.80,
             home_defense=0.90,
-            market_probs=diverge_mkt,
-            market_blend_alpha=0.25,
+            market_probs=over_mkt,
         )
-        txt_diverge = generate_match_analysis_texts(
+        txt_over = generate_match_analysis_texts(
             home_name="Galatasaray",
             away_name="Konyaspor",
             home_profile=prof[1],
             away_profile=prof[2],
-            poisson_result=res_diverge,
-            market_probs=diverge_mkt,
+            poisson_result=res_over,
+            market_probs=over_mkt,
         )
-        self.assertIn("yönelmesi", txt_diverge.match_overview_text)
-        self.assertIn("ayrışıyor", txt_diverge.ht_ft_reasoning_text)
+        self.assertIn("Piyasa kıyas notu (modele karıştırılmaz):", txt_over.match_overview_text)
+        self.assertIn("model farkı: -", txt_over.match_overview_text)
+        self.assertNotIn("piyasa", txt_over.ht_ft_reasoning_text.casefold())
 
 
 if __name__ == "__main__":

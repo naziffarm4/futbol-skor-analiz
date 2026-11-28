@@ -1571,5 +1571,271 @@ void main() {
         );
       },
     );
+
+    test(
+      'Test 16: GÖREV-15 MarketComparisonModel ayrıştırma, işaretli puan farkı (formatEdgePoints) ve geri uyumluluk',
+      () {
+        expect(MarketComparisonModel.formatEdgePoints(0.035), '+3.5p');
+        expect(MarketComparisonModel.formatEdgePoints(-0.02), '-2.0p');
+        expect(MarketComparisonModel.formatEdgePoints(0.0004), '0.0p');
+        expect(MarketComparisonModel.formatEdgePoints(-0.0004), '0.0p');
+        expect(MarketComparisonModel.formatEdgePoints(0.0), '0.0p');
+
+        final predWithMarket = PredictionModel.fromJson(const <String, dynamic>{
+          'id': 15,
+          'match_id': 150,
+          'predicted_ht_home_score': 1,
+          'predicted_ht_away_score': 0,
+          'predicted_home_score': 2,
+          'predicted_away_score': 1,
+          'ht_ft_prediction': '1/1',
+          'confidence_rate': 0.54,
+          'p_home': 0.520,
+          'p_draw': 0.250,
+          'p_away': 0.230,
+          'p_over25': 0.568,
+          'p_under25': 0.432,
+          'p_btts_yes': 0.530,
+          'p_btts_no': 0.470,
+          'market_blended': false,
+          'market_comparison': <String, dynamic>{
+            'p_home': 0.485,
+            'p_draw': 0.265,
+            'p_away': 0.250,
+            'p_over25': 0.540,
+            'bookmaker_count': 12,
+            'edge_home': 0.035,
+            'edge_draw': -0.015,
+            'edge_away': -0.020,
+            'edge_over25': 0.028,
+          },
+          'top_scores_json': <Map<String, dynamic>>[
+            <String, dynamic>{'score': '2-1', 'prob': 0.145},
+            <String, dynamic>{'score': '1-0', 'prob': 0.118},
+            <String, dynamic>{'score': '1-1', 'prob': 0.105},
+          ],
+        });
+
+        expect(predWithMarket.marketBlended, isFalse);
+        final mc = predWithMarket.marketComparison;
+        expect(mc, isNotNull);
+        expect(mc!.pHome, closeTo(0.485, 1e-6));
+        expect(mc.pDraw, closeTo(0.265, 1e-6));
+        expect(mc.pAway, closeTo(0.250, 1e-6));
+        expect(mc.pOver25, closeTo(0.540, 1e-6));
+        expect(mc.bookmakerCount, 12);
+        expect(mc.pHomeText, '%48.5');
+        expect(mc.pDrawText, '%26.5');
+        expect(mc.pAwayText, '%25.0');
+        expect(mc.pOver25Text, '%54.0');
+        expect(mc.edgeHomeText, '+3.5p');
+        expect(mc.edgeDrawText, '-1.5p');
+        expect(mc.edgeAwayText, '-2.0p');
+        expect(mc.edgeOver25Text, '+2.8p');
+
+        // edge_* eksik olduğunda model - piyasa farkı otomatik hesaplanır
+        final predFallbackEdges =
+            PredictionModel.fromJson(const <String, dynamic>{
+          'id': 16,
+          'match_id': 160,
+          'predicted_home_score': 2,
+          'predicted_away_score': 1,
+          'p_home': 0.520,
+          'p_draw': 0.250,
+          'p_away': 0.230,
+          'p_over25': 0.568,
+          'p_under25': 0.432,
+          'market_comparison': <String, dynamic>{
+            'p_home': 0.485,
+            'p_draw': 0.265,
+            'p_away': 0.250,
+          },
+        });
+        expect(predFallbackEdges.marketComparison, isNotNull);
+        expect(predFallbackEdges.marketComparison!.edgeHomeText, '+3.5p');
+        expect(predFallbackEdges.marketComparison!.edgeDrawText, '-1.5p');
+        expect(predFallbackEdges.marketComparison!.edgeAwayText, '-2.0p');
+        expect(predFallbackEdges.marketComparison!.pOver25, isNull);
+        expect(predFallbackEdges.marketComparison!.edgeOver25Text, isNull);
+
+        // Omitted / null / bozuk market_comparison -> null döner (geri uyumlu)
+        final predOmitted = PredictionModel.fromJson(const <String, dynamic>{
+          'id': 17,
+          'match_id': 170,
+          'predicted_home_score': 1,
+          'predicted_away_score': 1,
+        });
+        expect(predOmitted.marketComparison, isNull);
+        expect(MarketComparisonModel.tryParse(null), isNull);
+        expect(MarketComparisonModel.tryParse(<String, dynamic>{}), isNull);
+        expect(
+          MarketComparisonModel.tryParse(const <String, dynamic>{
+            'p_home': -0.2,
+            'p_draw': 0.6,
+            'p_away': 0.6,
+          }),
+          isNull,
+        );
+      },
+    );
+
+    testWidgets(
+      'Test 17: GÖREV-15 360x800 dar ekranda Saf Model rozeti ve MarketComparisonCard ikili görünümü taşmasız çalışır',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final league = LeagueModel.fromJson(const <String, dynamic>{
+          'id': 'super_lig',
+          'name': 'Süper Lig',
+          'country': 'Turkey',
+        });
+
+        Map<String, dynamic> buildMatchRaw({
+          Map<String, dynamic>? marketComparison,
+        }) {
+          return <String, dynamic>{
+            'id': 501,
+            'league_id': 'super_lig',
+            'round': 14,
+            'match_date': '2026-11-29T17:00:00Z',
+            'status': 'SCHEDULED',
+            'home_team': const <String, dynamic>{
+              'id': 1,
+              'name': 'Galatasaray',
+              'short_name': 'GS',
+            },
+            'away_team': const <String, dynamic>{
+              'id': 2,
+              'name': 'Fenerbahçe',
+              'short_name': 'FB',
+            },
+            'prediction': <String, dynamic>{
+              'id': 501,
+              'match_id': 501,
+              'predicted_ht_home_score': 1,
+              'predicted_ht_away_score': 0,
+              'predicted_home_score': 2,
+              'predicted_away_score': 1,
+              'ht_ft_prediction': '1/1',
+              'confidence_rate': 0.58,
+              'p_home': 0.520,
+              'p_draw': 0.250,
+              'p_away': 0.230,
+              'p_over25': 0.568,
+              'p_under25': 0.432,
+              'p_btts_yes': 0.540,
+              'p_btts_no': 0.460,
+              'market_blended': false,
+              'market_comparison': marketComparison,
+              'top_scores_json': const <Map<String, dynamic>>[
+                <String, dynamic>{'score': '2-1', 'prob': 0.145},
+                <String, dynamic>{'score': '1-0', 'prob': 0.118},
+                <String, dynamic>{'score': '1-1', 'prob': 0.105},
+              ],
+            },
+            'team_analysis': const <String, dynamic>{
+              'id': 501,
+              'match_id': 501,
+              'match_overview_text': 'Dixon-Coles MLE beklentisi ev sahibini öne çıkarıyor.',
+              'ht_ft_reasoning_text': 'İlk yarı baskısı 1/1 senaryosunu destekliyor.',
+              'home_analysis_text': 'Ev sahibi hücum verimliliği yüksek.',
+              'away_analysis_text': 'Deplasman geçiş arıyor.',
+              'home_offense_rating': 74.0,
+              'home_defense_rating': 69.0,
+              'away_offense_rating': 68.0,
+              'away_defense_rating': 65.0,
+            },
+            'home_injuries': const <dynamic>[],
+            'away_injuries': const <dynamic>[],
+          };
+        }
+
+        // 1. market_comparison mevcutken Saf Model rozeti + Piyasa Kıyas kartı görünür
+        final matchWithMarket = MatchModel.fromJson(
+          buildMatchRaw(
+            marketComparison: const <String, dynamic>{
+              'p_home': 0.485,
+              'p_draw': 0.265,
+              'p_away': 0.250,
+              'p_over25': 0.540,
+              'bookmaker_count': 12,
+              'edge_home': 0.035,
+              'edge_draw': -0.015,
+              'edge_away': -0.020,
+              'edge_over25': 0.028,
+            },
+          ),
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: MatchDetailScreen(match: matchWithMarket, league: league),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(
+          find.byKey(const ValueKey('pure_model_badge')),
+          findsOneWidget,
+        );
+        expect(find.text('Saf Model • Dixon-Coles MLE'), findsOneWidget);
+        expect(find.text('Piyasa + Poisson Harmanı'), findsNothing);
+
+        final comparisonCardFinder = find.byKey(
+          const ValueKey('market_comparison_card'),
+        );
+        expect(comparisonCardFinder, findsOneWidget);
+        expect(find.text('Piyasa Kıyas / Fark (Value)'), findsOneWidget);
+        expect(find.text('12 kaynak'), findsOneWidget);
+        expect(
+          find.text('Modele karıştırılmaz • Saf Model vs Piyasa konsensüsü'),
+          findsOneWidget,
+        );
+        expect(find.text('Model: %52.0'), findsOneWidget);
+        expect(find.text('Piyasa: %48.5'), findsOneWidget);
+        expect(find.text('+3.5p'), findsOneWidget);
+        expect(find.text('-1.5p'), findsOneWidget);
+        expect(find.text('-2.0p'), findsOneWidget);
+        expect(find.text('Model: %56.8 • Piyasa: %54.0'), findsOneWidget);
+        expect(find.text('+2.8p'), findsOneWidget);
+
+        final detailScroll = find.byKey(const ValueKey('match_detail_scroll'));
+        await tester.drag(detailScroll, const Offset(0, -700));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        await tester.drag(detailScroll, const Offset(0, -900));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // 2. market_comparison null olduğunda MarketComparisonCard gizlenir
+        final matchWithoutMarket = MatchModel.fromJson(
+          buildMatchRaw(marketComparison: null),
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: MatchDetailScreen(match: matchWithoutMarket, league: league),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const ValueKey('pure_model_badge')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('market_comparison_card')),
+          findsNothing,
+        );
+      },
+    );
   });
 }

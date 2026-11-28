@@ -166,6 +166,26 @@ class TeamRatingProfile:
     verified_injuries_count: int = 0
     sources_matched: list[str] = field(default_factory=list)
 
+    @property
+    def injury_attack_degradation(self) -> float:
+        """Sakatlık/ceza kaynaklı hücum düşüş oranı [0.0, 0.55]."""
+        return round(max(0.0, 1.0 - self.attack_multiplier), 4)
+
+    @property
+    def injury_defense_degradation(self) -> float:
+        """Sakatlık/ceza kaynaklı savunma zaafiyeti artış oranı [0.0, 0.85]."""
+        return round(max(0.0, self.defense_vulnerability_multiplier - 1.0), 4)
+
+    @property
+    def offense_rating(self) -> float:
+        """Sakatlık öncesi 0-100 baz hücum puanı."""
+        return self.base_offense_rating
+
+    @property
+    def defense_rating(self) -> float:
+        """Sakatlık öncesi 0-100 baz savunma puanı."""
+        return self.base_defense_rating
+
 
 def _to_utc_timestamp(val: datetime | date) -> float:
     """Naive veya timezone-aware datetime/date değerini güvenli biçimde UTC epoch saniyesine çevirir."""

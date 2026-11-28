@@ -108,7 +108,14 @@ def _ensure_league_predictions_upgraded(lg_dict: dict[str, Any]) -> None:
         if not isinstance(pred, dict):
             continue
         all_ht_ft = pred.get("all_ht_ft_json")
-        if isinstance(all_ht_ft, list) and len(all_ht_ft) == 9 and "p_home" in pred:
+        was_legacy_blended = bool(pred.get("market_blended", False))
+        if (
+            not was_legacy_blended
+            and isinstance(all_ht_ft, list)
+            and len(all_ht_ft) == 9
+            and "p_home" in pred
+        ):
+            pred.setdefault("market_comparison", None)
             continue
         ta = match.get("team_analysis")
         ta_map = ta if isinstance(ta, Mapping) else {}
@@ -125,17 +132,29 @@ def _ensure_league_predictions_upgraded(lg_dict: dict[str, Any]) -> None:
         pred["all_ht_ft_json"] = [
             {"code": h.code, "label": h.label, "prob": float(h.prob)} for h in p_res.all_ht_ft
         ]
-        if not pred.get("top_ht_ft_json"):
+        if was_legacy_blended or not pred.get("top_ht_ft_json"):
             pred["top_ht_ft_json"] = pred["all_ht_ft_json"][:3]
-        pred.setdefault("p_home", float(p_res.home_win_prob))
-        pred.setdefault("p_draw", float(p_res.draw_prob))
-        pred.setdefault("p_away", float(p_res.away_win_prob))
-        pred.setdefault("p_over25", float(p_res.over_25_prob))
-        pred.setdefault("p_under25", float(p_res.under_25_prob))
-        pred.setdefault("p_btts_yes", float(p_res.btts_yes_prob))
-        pred.setdefault("p_btts_no", float(p_res.btts_no_prob))
-        pred.setdefault("market_blended", False)
-        pred.setdefault("market_blend_weight", 0.0)
+        if was_legacy_blended:
+            pred["p_home"] = float(p_res.home_win_prob)
+            pred["p_draw"] = float(p_res.draw_prob)
+            pred["p_away"] = float(p_res.away_win_prob)
+            pred["p_over25"] = float(p_res.over_25_prob)
+            pred["p_under25"] = float(p_res.under_25_prob)
+            pred["p_btts_yes"] = float(p_res.btts_yes_prob)
+            pred["p_btts_no"] = float(p_res.btts_no_prob)
+            pred["market_blended"] = False
+            pred["market_blend_weight"] = 0.0
+        else:
+            pred.setdefault("p_home", float(p_res.home_win_prob))
+            pred.setdefault("p_draw", float(p_res.draw_prob))
+            pred.setdefault("p_away", float(p_res.away_win_prob))
+            pred.setdefault("p_over25", float(p_res.over_25_prob))
+            pred.setdefault("p_under25", float(p_res.under_25_prob))
+            pred.setdefault("p_btts_yes", float(p_res.btts_yes_prob))
+            pred.setdefault("p_btts_no", float(p_res.btts_no_prob))
+            pred.setdefault("market_blended", False)
+            pred.setdefault("market_blend_weight", 0.0)
+        pred.setdefault("market_comparison", None)
 
 
 def _build_leagues_meta(leagues_payload: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -420,6 +439,11 @@ def build_bulletin_payload(
                         "p_btts_no": float(pred.p_btts_no),
                         "market_blended": bool(pred.market_blended),
                         "market_blend_weight": float(pred.market_blend_weight),
+                        "market_comparison": (
+                            pred.market_comparison.model_dump(mode="json")
+                            if pred.market_comparison is not None
+                            else None
+                        ),
                     },
                     "team_analysis": {
                         "id": ta.id if ta.id is not None else resolved_mid,

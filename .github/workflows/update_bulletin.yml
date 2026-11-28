@@ -93,6 +93,10 @@ jobs:
           for lg in leagues:
               for m in lg.get("matches", ()):
                   pred = m.get("prediction") or {}
+                  if pred.get("market_blended") is not False:
+                      raise SystemExit(f"HATA: Uretimde market_blended False olmali, bulunan: {pred.get('market_blended')}")
+                  if "market_comparison" not in pred:
+                      raise SystemExit("HATA: prediction.market_comparison alani eksik.")
                   all_ht_ft = pred.get("all_ht_ft_json") or []
                   if len(all_ht_ft) != 9:
                       raise SystemExit(f"HATA: all_ht_ft_json 9 senaryo icermeli, bulunan: {len(all_ht_ft)}")

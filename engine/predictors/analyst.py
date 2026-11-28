@@ -371,18 +371,22 @@ def _extract_market_triplet(
     return (vals[0] / s, vals[1] / s, vals[2] / s)
 
 
-def _favorite_label_tr(
-    ph: float,
-    pd: float,
-    pa: float,
-    home_name: str,
-    away_name: str,
+def _build_market_comparison_note(
+    poisson_result: PoissonPredictionResult,
+    market_probs: Mapping[str, Any] | None,
 ) -> str:
-    if ph >= pd and ph >= pa:
-        return f"{home_name} galibiyeti"
-    if pa >= ph and pa >= pd:
-        return f"{away_name} galibiyeti"
-    return "beraberlik"
+    """Piyasa olasılıkları mevcutsa modele karıştırılmayan tek cümlelik tarafsız kıyas notu üretir."""
+    mkt_triplet = _extract_market_triplet(market_probs)
+    if mkt_triplet is None:
+        return ""
+    mh, md, ma = mkt_triplet
+    pure_h, _, _ = _pure_matrix_1x2(poisson_result.matrix)
+    edge_h_pts = (pure_h - mh) * 100.0
+    return (
+        f"Piyasa kıyas notu (modele karıştırılmaz): Piyasa konsensüsü "
+        f"MS 1 %{mh * 100:.1f} / X %{md * 100:.1f} / 2 %{ma * 100:.1f} seviyesindedir "
+        f"(model farkı: {edge_h_pts:+.1f} puan)."
+    )
 
 
 def _build_score_justification_paragraph(
@@ -393,7 +397,6 @@ def _build_score_justification_paragraph(
     away_profile: TeamRatingProfile,
     poisson_result: PoissonPredictionResult,
     round_number: int | None,
-    market_probs: Mapping[str, float] | None = None,
 ) -> str:
     """1. Paragraf: Öne çıkan tahmini skoru ilk cümlede belirterek somut saha verileriyle gerekçelendirir."""
     pred_h = poisson_result.predicted_home_score
@@ -523,28 +526,6 @@ def _build_score_justification_paragraph(
             f"düzeyinde öne çıkıyor."
         )
 
-    mkt_triplet = _extract_market_triplet(market_probs)
-    market_sentence = ""
-    if mkt_triplet is not None or poisson_result.market_blended:
-        pure_h, pure_d, pure_a = _pure_matrix_1x2(poisson_result.matrix)
-        mh, md, ma = mkt_triplet or (
-            poisson_result.home_win_prob,
-            poisson_result.draw_prob,
-            poisson_result.away_win_prob,
-        )
-        pure_fav = _favorite_label_tr(pure_h, pure_d, pure_a, home_name, away_name)
-        mkt_fav = _favorite_label_tr(mh, md, ma, home_name, away_name)
-        if pure_fav == mkt_fav:
-            market_sentence = (
-                f"Saha içi istatistik modeli ile marjı arındırılmış piyasa beklentisi de "
-                f"{pure_fav} yönünde uzlaşarak bu tahmini teyit ediyor."
-            )
-        else:
-            market_sentence = (
-                f"Saha içi istatistik modeli {pure_fav} sinyali üretirken marjı arındırılmış "
-                f"piyasa beklentisinin {mkt_fav} tarafına yönelmesi eşleşmedeki taktik dengeye dikkat çekiyor."
-            )
-
     return " ".join(
         part
         for part in (
@@ -553,7 +534,6 @@ def _build_score_justification_paragraph(
             pressure_sentence,
             alt_sentence,
             outlook_sentence,
-            market_sentence,
         )
         if part
     )
@@ -705,7 +685,6 @@ def _build_ht_ft_reasoning_text(
     home_profile: TeamRatingProfile,
     away_profile: TeamRatingProfile,
     poisson_result: PoissonPredictionResult,
-    market_probs: Mapping[str, float] | None = None,
 ) -> str:
     """5 kaynaktaki tüm metrikleri sentezleyerek 'Neden bu İY ve MS çıktı?' sorusunu 2 paragrafta açıklar."""
     ht_h = poisson_result.predicted_ht_home_score
@@ -962,36 +941,13 @@ def _build_ht_ft_reasoning_text(
     over25_pct = poisson_result.over_2_5_prob * 100.0
     btts_pct = poisson_result.btts_yes_prob * 100.0
     ou_btts_clause = (
-        f"Gol piyasası projeksiyonlarında 2.5 Üst ihtimali %{over25_pct:.1f} ve KG Var olasılığı "
-        f"%{btts_pct:.1f} olarak hesaplanıyor."
+        f"Saf istatistiksel toplam gol projeksiyonlarında 2.5 Üst ihtimali %{over25_pct:.1f} ve "
+        f"KG Var olasılığı %{btts_pct:.1f} olarak hesaplanıyor."
     )
-
-    mkt_triplet = _extract_market_triplet(market_probs)
-    mkt_cmp_clause = ""
-    if mkt_triplet is not None or poisson_result.market_blended:
-        pure_h, pure_d, pure_a = _pure_matrix_1x2(poisson_result.matrix)
-        mh, md, ma = mkt_triplet or (
-            poisson_result.home_win_prob,
-            poisson_result.draw_prob,
-            poisson_result.away_win_prob,
-        )
-        pure_fav = _favorite_label_tr(pure_h, pure_d, pure_a, home_name, away_name)
-        mkt_fav = _favorite_label_tr(mh, md, ma, home_name, away_name)
-        if pure_fav == mkt_fav:
-            mkt_cmp_clause = (
-                f"Poisson modeli (Ev %{pure_h * 100:.1f} - Dep %{pure_a * 100:.1f}) ile marjı arındırılmış "
-                f"piyasa beklentisi (Ev %{mh * 100:.1f} - Dep %{ma * 100:.1f}) {pure_fav} ekseninde örtüşüyor."
-            )
-        else:
-            mkt_cmp_clause = (
-                f"Poisson modeli (Ev %{pure_h * 100:.1f} - Dep %{pure_a * 100:.1f}) {pure_fav} yönünü işaret "
-                f"ederken marjı arındırılmış piyasa beklentisi (Ev %{mh * 100:.1f} - Dep %{ma * 100:.1f}) "
-                f"{mkt_fav} tarafında ayrışıyor."
-            )
 
     p2 = " ".join(
         part
-        for part in (tempo_clause, injury_cmp_clause, top3_clause, ou_btts_clause, mkt_cmp_clause)
+        for part in (tempo_clause, injury_cmp_clause, top3_clause, ou_btts_clause)
         if part
     )
     return f"{p1}\n\n{p2}"
@@ -1005,7 +961,7 @@ def generate_match_analysis_texts(
     away_profile: TeamRatingProfile,
     poisson_result: PoissonPredictionResult,
     round_number: int | None = None,
-    market_probs: Mapping[str, float] | None = None,
+    market_probs: Mapping[str, Any] | None = None,
 ) -> MatchAnalysisTexts:
     """Takım profilleri ve skor tahmininden doğal, 2'şer paragraflı Türkçe maç ve takım analizleri üretir."""
     overview_p1 = _build_score_justification_paragraph(
@@ -1015,7 +971,6 @@ def generate_match_analysis_texts(
         away_profile=away_profile,
         poisson_result=poisson_result,
         round_number=round_number,
-        market_probs=market_probs,
     )
     overview_p2 = _build_scenario_paragraph(
         home_name=home_name,
@@ -1024,6 +979,9 @@ def generate_match_analysis_texts(
         away_profile=away_profile,
         poisson_result=poisson_result,
     )
+    market_note = _build_market_comparison_note(poisson_result, market_probs)
+    if market_note:
+        overview_p2 = f"{overview_p2} {market_note}"
     overview_text = f"{overview_p1}\n\n{overview_p2}"
 
     home_p1 = _build_team_form_paragraph(home_name, home_profile, is_home=True)
@@ -1040,7 +998,6 @@ def generate_match_analysis_texts(
         home_profile=home_profile,
         away_profile=away_profile,
         poisson_result=poisson_result,
-        market_probs=market_probs,
     )
 
     return MatchAnalysisTexts(

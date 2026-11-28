@@ -17,7 +17,7 @@ from engine.predictors.ratings import DEFAULT_AVG_AWAY_GOALS, DEFAULT_AVG_HOME_G
 
 DEFAULT_DIXON_COLES_RHO = -0.10
 DEFAULT_MAX_GOALS = 10
-DEFAULT_MARKET_BLEND_ALPHA: float = 0.65
+DEFAULT_MARKET_BLEND_ALPHA: float = 0.0
 MIN_EXPECTED_GOALS = 0.15
 MIN_HALF_EXPECTED_GOALS = 0.03
 MIN_SECOND_HALF_EXPECTED_GOALS = 0.05
@@ -64,10 +64,8 @@ def calculate_expected_goals(
     home_defense: float,
     avg_home_goals: float = DEFAULT_AVG_HOME_GOALS,
     avg_away_goals: float = DEFAULT_AVG_AWAY_GOALS,
-    home_advantage: float | None = None,
 ) -> tuple[float, float]:
     """Ev sahibi (lambda) ve deplasman (mu) beklenen gol parametrelerini hesaplar."""
-    _ = home_advantage  # İç saha avantajı avg_home_goals / avg_away_goals oranında taşınır.
     raw_lam = avg_home_goals * home_attack * away_defense
     raw_mu = avg_away_goals * away_attack * home_defense
     lam = min(MAX_EXPECTED_GOALS, max(MIN_EXPECTED_GOALS, raw_lam))
@@ -243,13 +241,14 @@ class PoissonPredictionResult:
 
 def predict_score_distribution(
     *,
-    home_attack: float,
-    away_defense: float,
-    away_attack: float,
-    home_defense: float,
+    home_attack: float = 1.0,
+    away_defense: float = 1.0,
+    away_attack: float = 1.0,
+    home_defense: float = 1.0,
     avg_home_goals: float = DEFAULT_AVG_HOME_GOALS,
     avg_away_goals: float = DEFAULT_AVG_AWAY_GOALS,
-    home_advantage: float | None = None,
+    expected_home_goals_override: float | None = None,
+    expected_away_goals_override: float | None = None,
     sample_matches: int = 10,
     max_goals: int = DEFAULT_MAX_GOALS,
     top_k: int = 3,
@@ -260,20 +259,45 @@ def predict_score_distribution(
     away_ht_concede_share: float = DEFAULT_HT_SHARE,
     away_ht_attack_share: float = DEFAULT_HT_SHARE,
     home_ht_concede_share: float = DEFAULT_HT_SHARE,
-    market_probs: Mapping[str, float] | None = None,
+    market_probs: Mapping[str, Any] | None = None,
     market_blend_alpha: float | None = None,
     market_blend_alpha_ou: float | None = None,
 ) -> PoissonPredictionResult:
-    """Takım katsayılarından Dixon-Coles tam saha ve iki aşamalı İY/MS dağılımlarını üretir."""
-    lam, mu = calculate_expected_goals(
-        home_attack=home_attack,
-        away_defense=away_defense,
-        away_attack=away_attack,
-        home_defense=home_defense,
-        avg_home_goals=avg_home_goals,
-        avg_away_goals=avg_away_goals,
-        home_advantage=home_advantage,
-    )
+    """Takım katsayılarından veya doğrudan beklenen gollerden Dixon-Coles tam saha ve İY/MS dağılımlarını üretir."""
+    if expected_home_goals_override is not None and expected_away_goals_override is not None:
+        lam = round(
+            min(MAX_EXPECTED_GOALS, max(MIN_EXPECTED_GOALS, float(expected_home_goals_override))),
+            4,
+        )
+        mu = round(
+            min(MAX_EXPECTED_GOALS, max(MIN_EXPECTED_GOALS, float(expected_away_goals_override))),
+            4,
+        )
+    else:
+        calc_lam, calc_mu = calculate_expected_goals(
+            home_attack=home_attack,
+            away_defense=away_defense,
+            away_attack=away_attack,
+            home_defense=home_defense,
+            avg_home_goals=avg_home_goals,
+            avg_away_goals=avg_away_goals,
+        )
+        lam = (
+            round(
+                min(MAX_EXPECTED_GOALS, max(MIN_EXPECTED_GOALS, float(expected_home_goals_override))),
+                4,
+            )
+            if expected_home_goals_override is not None
+            else calc_lam
+        )
+        mu = (
+            round(
+                min(MAX_EXPECTED_GOALS, max(MIN_EXPECTED_GOALS, float(expected_away_goals_override))),
+                4,
+            )
+            if expected_away_goals_override is not None
+            else calc_mu
+        )
     matrix = build_score_matrix(lam, mu, max_goals=max_goals, rho=rho)
 
     scored_cells: list[tuple[float, int, int]] = []

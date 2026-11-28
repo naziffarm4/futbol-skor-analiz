@@ -165,6 +165,20 @@ class HtFtProbability(BaseModel):
         return self
 
 
+class MarketComparison(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    p_home: float = Field(..., ge=0.0, le=1.0)
+    p_draw: float = Field(..., ge=0.0, le=1.0)
+    p_away: float = Field(..., ge=0.0, le=1.0)
+    p_over25: float | None = Field(default=None, ge=0.0, le=1.0)
+    bookmaker_count: int = Field(default=0, ge=0)
+    edge_home: float = 0.0
+    edge_draw: float = 0.0
+    edge_away: float = 0.0
+    edge_over25: float | None = None
+
+
 class Prediction(DBModel):
     _non_db_fields: ClassVar[tuple[str, ...]] = (
         "predicted_ht_home_score",
@@ -181,6 +195,7 @@ class Prediction(DBModel):
         "p_btts_no",
         "market_blended",
         "market_blend_weight",
+        "market_comparison",
     )
 
     id: int | None = None
@@ -203,6 +218,7 @@ class Prediction(DBModel):
     p_btts_no: float = Field(default=0.0, ge=0.0, le=1.0)
     market_blended: bool = False
     market_blend_weight: float = Field(default=0.0, ge=0.0, le=1.0)
+    market_comparison: MarketComparison | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

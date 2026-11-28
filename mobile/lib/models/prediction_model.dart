@@ -93,6 +93,145 @@ class HtFtOption {
   }
 }
 
+class MarketComparisonModel {
+  final double pHome;
+  final double pDraw;
+  final double pAway;
+  final double? pOver25;
+  final int bookmakerCount;
+  final double edgeHome;
+  final double edgeDraw;
+  final double edgeAway;
+  final double? edgeOver25;
+
+  const MarketComparisonModel({
+    required this.pHome,
+    required this.pDraw,
+    required this.pAway,
+    this.pOver25,
+    required this.bookmakerCount,
+    required this.edgeHome,
+    required this.edgeDraw,
+    required this.edgeAway,
+    this.edgeOver25,
+  });
+
+  String get pHomeText => PredictionModel.formatPercent1(pHome);
+  String get pDrawText => PredictionModel.formatPercent1(pDraw);
+  String get pAwayText => PredictionModel.formatPercent1(pAway);
+  String? get pOver25Text =>
+      pOver25 != null ? PredictionModel.formatPercent1(pOver25!) : null;
+
+  static String formatEdgePoints(double edge) {
+    if (edge.isNaN || edge.isInfinite || edge.abs() < 0.0005) {
+      return '0.0p';
+    }
+    final pts = edge * 100.0;
+    final sign = pts > 0 ? '+' : '';
+    return '$sign${pts.toStringAsFixed(1)}p';
+  }
+
+  String get edgeHomeText => formatEdgePoints(edgeHome);
+  String get edgeDrawText => formatEdgePoints(edgeDraw);
+  String get edgeAwayText => formatEdgePoints(edgeAway);
+  String? get edgeOver25Text =>
+      edgeOver25 != null ? formatEdgePoints(edgeOver25!) : null;
+
+  static double? _parseOptionalUnitProb(dynamic raw) {
+    if (raw is! num) return null;
+    final v = raw.toDouble();
+    if (v.isNaN || v.isInfinite || v <= 0.0) return null;
+    return (v > 1.0 ? v / 100.0 : v).clamp(0.0, 1.0);
+  }
+
+  static double? _parseOptionalSignedEdge(dynamic raw) {
+    if (raw is! num) return null;
+    final v = raw.toDouble();
+    if (v.isNaN || v.isInfinite) return null;
+    return v.abs() > 1.0 ? v / 100.0 : v;
+  }
+
+  static MarketComparisonModel? tryParse(
+    dynamic raw, {
+    double? modelPHome,
+    double? modelPDraw,
+    double? modelPAway,
+    double? modelPOver25,
+  }) {
+    if (raw == null) return null;
+    dynamic source = raw;
+    if (source is String) {
+      final trimmed = source.trim();
+      if (trimmed.isEmpty) return null;
+      try {
+        source = jsonDecode(trimmed);
+      } catch (_) {
+        return null;
+      }
+    }
+    if (source is! Map) return null;
+    final map = source is Map<String, dynamic>
+        ? source
+        : Map<String, dynamic>.from(source);
+
+    final h = _parseOptionalUnitProb(map['p_home']);
+    final d = _parseOptionalUnitProb(map['p_draw']);
+    final a = _parseOptionalUnitProb(map['p_away']);
+    if (h == null || d == null || a == null || (h + d + a) <= 0.001) {
+      return null;
+    }
+
+    return MarketComparisonModel.fromJson(
+      map,
+      modelPHome: modelPHome,
+      modelPDraw: modelPDraw,
+      modelPAway: modelPAway,
+      modelPOver25: modelPOver25,
+    );
+  }
+
+  factory MarketComparisonModel.fromJson(
+    Map<String, dynamic> json, {
+    double? modelPHome,
+    double? modelPDraw,
+    double? modelPAway,
+    double? modelPOver25,
+  }) {
+    final rawH = _parseOptionalUnitProb(json['p_home']) ?? 0.0;
+    final rawD = _parseOptionalUnitProb(json['p_draw']) ?? 0.0;
+    final rawA = _parseOptionalUnitProb(json['p_away']) ?? 0.0;
+    final sum = rawH + rawD + rawA;
+    final pHome = sum > 0.001 ? rawH / sum : rawH;
+    final pDraw = sum > 0.001 ? rawD / sum : rawD;
+    final pAway = sum > 0.001 ? rawA / sum : rawA;
+    final pOver25 = _parseOptionalUnitProb(json['p_over25']);
+
+    final edgeHome = _parseOptionalSignedEdge(json['edge_home']) ??
+        (modelPHome != null ? modelPHome - pHome : 0.0);
+    final edgeDraw = _parseOptionalSignedEdge(json['edge_draw']) ??
+        (modelPDraw != null ? modelPDraw - pDraw : 0.0);
+    final edgeAway = _parseOptionalSignedEdge(json['edge_away']) ??
+        (modelPAway != null ? modelPAway - pAway : 0.0);
+    final edgeOver25 = _parseOptionalSignedEdge(json['edge_over25']) ??
+        ((pOver25 != null && modelPOver25 != null)
+            ? modelPOver25 - pOver25
+            : null);
+
+    return MarketComparisonModel(
+      pHome: pHome,
+      pDraw: pDraw,
+      pAway: pAway,
+      pOver25: pOver25,
+      bookmakerCount:
+          ((json['bookmaker_count'] as num?)?.toInt() ?? 0).clamp(0, 9999),
+      edgeHome: edgeHome,
+      edgeDraw: edgeDraw,
+      edgeAway: edgeAway,
+      edgeOver25: edgeOver25,
+    );
+  }
+}
+
 class PredictionModel {
   static const List<String> canonicalHtFtCodes = <String>[
     '1/1',
@@ -137,6 +276,7 @@ class PredictionModel {
   final double pBttsYes;
   final double pBttsNo;
   final bool marketBlended;
+  final MarketComparisonModel? marketComparison;
 
   factory PredictionModel({
     required int id,
@@ -158,6 +298,7 @@ class PredictionModel {
     double? pBttsYes,
     double? pBttsNo,
     bool marketBlended = false,
+    MarketComparisonModel? marketComparison,
   }) {
     final resolvedHtFt =
         (htFtPrediction != null && htFtPrediction.trim().isNotEmpty)
@@ -212,6 +353,7 @@ class PredictionModel {
       pBttsYes: probsBtts.$1,
       pBttsNo: probsBtts.$2,
       marketBlended: marketBlended,
+      marketComparison: marketComparison,
     );
   }
 
@@ -235,6 +377,7 @@ class PredictionModel {
     required this.pBttsYes,
     required this.pBttsNo,
     required this.marketBlended,
+    required this.marketComparison,
   });
 
   static double _normalizeUnitProb(num? raw) {
@@ -577,7 +720,13 @@ class PredictionModel {
     final ftAway = (json['predicted_away_score'] as num?)?.toInt() ?? 0;
     final rawHtFt = json['ht_ft_prediction']?.toString().trim() ?? '';
 
-    return PredictionModel(
+    final rawPHome = (json['p_home'] as num?)?.toDouble();
+    final rawPDraw = (json['p_draw'] as num?)?.toDouble();
+    final rawPAway = (json['p_away'] as num?)?.toDouble();
+    final rawPOver25 = (json['p_over25'] as num?)?.toDouble();
+    final rawPUnder25 = (json['p_under25'] as num?)?.toDouble();
+
+    final baseModel = PredictionModel(
       id: (json['id'] as num?)?.toInt() ?? 0,
       matchId: (json['match_id'] as num?)?.toInt() ?? 0,
       predictedHtHomeScore: htHome,
@@ -591,14 +740,48 @@ class PredictionModel {
       topScores: parsedScores.take(3).toList(),
       topHtFt: parsedHtFt.take(3).toList(),
       allHtFt: parsedAllHtFt,
-      pHome: (json['p_home'] as num?)?.toDouble(),
-      pDraw: (json['p_draw'] as num?)?.toDouble(),
-      pAway: (json['p_away'] as num?)?.toDouble(),
-      pOver25: (json['p_over25'] as num?)?.toDouble(),
-      pUnder25: (json['p_under25'] as num?)?.toDouble(),
+      pHome: rawPHome,
+      pDraw: rawPDraw,
+      pAway: rawPAway,
+      pOver25: rawPOver25,
+      pUnder25: rawPUnder25,
       pBttsYes: (json['p_btts_yes'] as num?)?.toDouble(),
       pBttsNo: (json['p_btts_no'] as num?)?.toDouble(),
       marketBlended: _parseBool(json['market_blended']),
+    );
+
+    final parsedComparison = MarketComparisonModel.tryParse(
+      json['market_comparison'],
+      modelPHome: baseModel.pHome,
+      modelPDraw: baseModel.pDraw,
+      modelPAway: baseModel.pAway,
+      modelPOver25: baseModel.pOver25,
+    );
+    if (parsedComparison == null) {
+      return baseModel;
+    }
+
+    return PredictionModel._(
+      id: baseModel.id,
+      matchId: baseModel.matchId,
+      predictedHtHomeScore: baseModel.predictedHtHomeScore,
+      predictedHtAwayScore: baseModel.predictedHtAwayScore,
+      predictedHomeScore: baseModel.predictedHomeScore,
+      predictedAwayScore: baseModel.predictedAwayScore,
+      htFtPrediction: baseModel.htFtPrediction,
+      confidenceRate: baseModel.confidenceRate,
+      topScores: baseModel.topScores,
+      topHtFt: baseModel.topHtFt,
+      allHtFt: baseModel.allHtFt,
+      pHome: baseModel.pHome,
+      pDraw: baseModel.pDraw,
+      pAway: baseModel.pAway,
+      pOver25: baseModel.pOver25,
+      pUnder25: baseModel.pUnder25,
+      pBttsYes: baseModel.pBttsYes,
+      pBttsNo: baseModel.pBttsNo,
+      marketBlended: baseModel.marketBlended,
+      marketComparison: parsedComparison,
     );
   }
 }

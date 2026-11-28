@@ -2,6 +2,16 @@
 
 from engine.models.schemas import ALL_HT_FT_CODES
 from engine.predictors.analyst import MatchAnalysisTexts, generate_match_analysis_texts
+from engine.predictors.dc_fit import (
+    DEFAULT_DC_CARRY_WEIGHT,
+    DEFAULT_DC_REG_LAMBDA,
+    DcMatchSample,
+    DixonColesParams,
+    build_dc_samples_from_matches,
+    dc_objective_and_grad,
+    fit_dixon_coles_mle,
+)
+from engine.predictors.elo import EloConfig, EloRatingSystem
 from engine.predictors.poisson import (
     DEFAULT_MARKET_BLEND_ALPHA,
     DEFAULT_MAX_GOALS,
@@ -37,9 +47,15 @@ from engine.predictors.service import (
 
 __all__ = [
     "ALL_HT_FT_CODES",
+    "DEFAULT_DC_CARRY_WEIGHT",
+    "DEFAULT_DC_REG_LAMBDA",
     "DEFAULT_MARKET_BLEND_ALPHA",
     "DEFAULT_MAX_GOALS",
     "DEFAULT_TIME_DECAY_XI",
+    "DcMatchSample",
+    "DixonColesParams",
+    "EloConfig",
+    "EloRatingSystem",
     "INJURY_PENALTY_MATRIX",
     "InjuryDegradation",
     "LeagueBaseline",
@@ -50,14 +66,17 @@ __all__ = [
     "PredictionServiceResult",
     "TeamRatingProfile",
     "apply_injuries_to_profile",
+    "build_dc_samples_from_matches",
     "build_score_matrix",
     "build_team_ratings",
     "calculate_confidence_rate",
     "calculate_expected_goals",
     "calculate_injury_degradation",
     "calculate_league_baseline",
+    "dc_objective_and_grad",
     "defense_vulnerability_to_rating",
     "dixon_coles_tau",
+    "fit_dixon_coles_mle",
     "generate_match_analysis_texts",
     "normalized_shannon_entropy_1x2",
     "offense_ratio_to_rating",

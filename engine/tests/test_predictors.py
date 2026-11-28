@@ -262,7 +262,6 @@ class PredictorEngineTests(unittest.TestCase):
             home_defense=0.85,
             avg_home_goals=1.52,
             avg_away_goals=1.18,
-            home_advantage=1.90,
         )
         self.assertAlmostEqual(lam, round(1.52 * 1.35 * 1.10, 4), places=4)
         self.assertAlmostEqual(mu, round(1.18 * 0.95 * 0.85, 4), places=4)
@@ -280,7 +279,6 @@ class PredictorEngineTests(unittest.TestCase):
             away_defense=1.15,
             away_attack=0.85,
             home_defense=0.80,
-            home_advantage=1.25,
             sample_matches=12,
         )
         self.assertEqual(len(res.top_scores), 3)
@@ -326,7 +324,6 @@ class PredictorEngineTests(unittest.TestCase):
             away_defense=profiles[2].adjusted_away_defense,
             away_attack=profiles[2].adjusted_away_attack,
             home_defense=profiles[1].adjusted_home_defense,
-            home_advantage=profiles[1].home_advantage,
             sample_matches=4,
         )
         texts = generate_match_analysis_texts(

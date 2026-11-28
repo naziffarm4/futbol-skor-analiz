@@ -18,6 +18,14 @@ from engine.backtest import (
     MODEL_POST_FIX,
     MODEL_PRE_FIX,
     MODEL_TIME_DECAY,
+    V4_HONEST_MARKET_NOTE_TR,
+    V4_MODEL_BASELINE,
+    V4_MODEL_DC_MLE,
+    V4_MODEL_ELO,
+    V4_MODEL_LEGACY_RATIO,
+    V4_MODEL_MARKET,
+    V4_MODEL_ORDER,
+    V4_MODEL_POISSON_MLE,
     MatchEvaluationRecord,
     actual_ht_ft_code,
     binary_brier_score,
@@ -37,10 +45,12 @@ from engine.backtest import (
     main,
     multiclass_brier_score,
     multiclass_log_loss,
+    paired_bootstrap_log_loss_diff,
     paired_bootstrap_rps_diff,
     parse_historical_csv,
     ranked_probability_score,
     run_holdout_v3_evaluation,
+    run_holdout_v4_evaluation,
     run_walk_forward,
 )
 from engine.config import PROJECT_ROOT
@@ -526,6 +536,222 @@ class BacktestEngineTests(unittest.TestCase):
             self.assertIn(HONEST_VALUE_NOTE_TR, v3_md)
             self.assertIn("Power Marj Arındırma", v3_md)
             self.assertIn("`1.00`", v3_md)
+
+    def test_v4_holdout_six_methods_four_markets_carryover_and_cli(self) -> None:
+        def _build_synthetic_season_csv(year_start: int, *, include_promoted: bool = False) -> str:
+            teams = [
+                "TitanSK",
+                "ZirveFK",
+                "OrtaA",
+                "OrtaB",
+                "ZayifA",
+                "TerfiSK" if include_promoted else "ZayifB",
+            ]
+            strength = {
+                "TitanSK": 3,
+                "ZirveFK": 2,
+                "OrtaA": 1,
+                "OrtaB": 1,
+                "ZayifA": 0,
+                "ZayifB": 0,
+                "TerfiSK": 0,
+            }
+            lines = [
+                "Div,Date,Time,HomeTeam,AwayTeam,FTHG,FTAG,HTHG,HTAG,HS,AS,HST,AST,"
+                "PSCH,PSCD,PSCA,PC>2.5,PC<2.5"
+            ]
+            # 10 hafta (her takım 10 maç oynar -> hem played < 8 hem played >= 8 kapsanır)
+            schedule = [
+                ((0, 5), (1, 4), (2, 3)),
+                ((4, 0), (5, 2), (3, 1)),
+                ((0, 3), (1, 5), (2, 4)),
+                ((1, 0), (4, 3), (5, 2)),
+                ((0, 2), (3, 5), (4, 1)),
+                ((5, 0), (4, 1), (3, 2)),
+                ((0, 4), (2, 5), (1, 3)),
+                ((3, 0), (5, 1), (4, 2)),
+                ((0, 1), (3, 4), (2, 5)),
+                ((2, 0), (5, 3), (1, 4)),
+            ]
+            for wk_idx, pairings in enumerate(schedule):
+                month = 9 + (wk_idx // 4)
+                day = 3 + (wk_idx % 4) * 7
+                d_str = f"{day:02d}/{month:02d}/{year_start}"
+                for h_i, a_i in pairings:
+                    h_t, a_t = teams[h_i], teams[a_i]
+                    sh, sa = strength[h_t], strength[a_t]
+                    if sh - sa >= 2:
+                        hg, ag, hth, hta = 3, 0, 2, 0
+                        oh, od, oa, oo, ou = "1.35", "5.00", "8.50", "1.65", "2.25"
+                    elif sa - sh >= 2:
+                        hg, ag, hth, hta = 0, 3, 0, 1
+                        oh, od, oa, oo, ou = "7.50", "4.80", "1.40", "1.70", "2.18"
+                    elif sh > sa:
+                        hg, ag, hth, hta = 2, 1, 1, 0
+                        oh, od, oa, oo, ou = "1.75", "3.70", "4.60", "1.80", "2.05"
+                    elif sa > sh:
+                        hg, ag, hth, hta = 1, 2, 0, 1
+                        oh, od, oa, oo, ou = "4.20", "3.60", "1.85", "1.82", "2.02"
+                    else:
+                        hg, ag, hth, hta = 1, 1, 0, 0
+                        oh, od, oa, oo, ou = "2.55", "3.20", "2.85", "2.05", "1.80"
+                    lines.append(
+                        f"T1,{d_str},19:00,{h_t},{a_t},{hg},{ag},{hth},{hta},"
+                        f"{8 + hg * 3},{7 + ag * 3},{3 + hg * 2},{2 + ag * 2},"
+                        f"{oh},{od},{oa},{oo},{ou}"
+                    )
+            return "\n".join(lines)
+
+        csv_2324 = _build_synthetic_season_csv(2023, include_promoted=False)
+        csv_2425 = _build_synthetic_season_csv(2024, include_promoted=False)
+        csv_2526 = _build_synthetic_season_csv(2025, include_promoted=True)
+
+        m_2324 = parse_historical_csv(csv_2324, season_code="2324")
+        m_2425 = parse_historical_csv(csv_2425, season_code="2425")
+        m_2526 = parse_historical_csv(csv_2526, season_code="2526")
+
+        v4 = run_holdout_v4_evaluation(
+            [*m_2324, *m_2425, *m_2526],
+            selection_seasons=("2324", "2425"),
+            holdout_seasons=("2526",),
+            first_season_warmup=6,
+            dc_reg_grid=(1.0, 2.0),
+            dc_carry_grid=(0.0, 0.70),
+            dc_xi_grid=(0.0, 0.0015),
+            elo_k_grid=(20.0, 26.0),
+            elo_ha_grid=(55.0,),
+            elo_rev_grid=(0.25,),
+            bootstrap_samples=200,
+            bootstrap_seed=42,
+            use_multiprocessing=False,
+        )
+
+        # 1) 6 yöntemin tamamı aynı Hold-Out maçlarında (30 maç) eksiksiz çalışmalı
+        self.assertEqual(v4.holdout_parsed_matches, 30)
+        for model_key in V4_MODEL_ORDER:
+            summary = v4.holdout_overall[model_key]
+            self.assertEqual(summary.matches, 30, msg=f"Eksik maç: {model_key}")
+            self.assertGreater(summary.rps, 0.0)
+            self.assertGreater(summary.log_loss_1x2, 0.0)
+
+        # 2) 4 pazarın tamamı (1X2, Üst/Alt 2.5, KG Var/Yok, 9'lu İY/MS) hesaplanmış olmalı
+        for stat_key in (
+            V4_MODEL_BASELINE,
+            V4_MODEL_LEGACY_RATIO,
+            V4_MODEL_ELO,
+            V4_MODEL_POISSON_MLE,
+            V4_MODEL_DC_MLE,
+        ):
+            sm = v4.holdout_overall[stat_key]
+            self.assertEqual(sm.over25_matches, 30)
+            self.assertIsNotNone(sm.brier_over25)
+            self.assertIsNotNone(sm.log_loss_over25)
+            self.assertEqual(sm.btts_matches, 30)
+            self.assertIsNotNone(sm.brier_btts)
+            self.assertIsNotNone(sm.log_loss_btts)
+            self.assertIsNotNone(sm.accuracy_btts)
+            self.assertEqual(sm.ht_ft_matches, 30)
+            self.assertIsNotNone(sm.brier_ht_ft)
+            self.assertIsNotNone(sm.log_loss_ht_ft)
+            self.assertIsNotNone(sm.ht_ft_top1_accuracy)
+            self.assertIsNotNone(sm.ht_ft_top3_accuracy)
+
+        mkt_sm = v4.holdout_overall[V4_MODEL_MARKET]
+        self.assertEqual(mkt_sm.over25_matches, 30)
+        self.assertIsNotNone(mkt_sm.brier_over25)
+
+        # 3) İlk 8 hafta (played < 8 -> 8*3 = 24 maç) Carry-Over Açık, Carry-Over Kapalıyı yenmeli!
+        assert v4.first_8_weeks_all is not None
+        assert v4.first_8_weeks_t1 is not None
+        self.assertEqual(v4.first_8_weeks_all.carry_on.matches, 24)
+        self.assertEqual(v4.first_8_weeks_all.carry_off.matches, 24)
+        self.assertLess(
+            v4.first_8_weeks_all.carry_on.rps,
+            v4.first_8_weeks_all.carry_off.rps,
+        )
+        self.assertLess(
+            v4.first_8_weeks_all.carry_on.log_loss_1x2,
+            v4.first_8_weeks_all.carry_off.log_loss_1x2,
+        )
+
+        # 4) Eşleştirilmiş Bootstrap (ΔRPS ve ΔLog-Loss) 5 kıyas çiftini üretmeli ve deterministik olmalı
+        self.assertEqual(len(v4.bootstrap_holdout_all), 5)
+        ll_boot_direct = paired_bootstrap_log_loss_diff(
+            v4.holdout_records[V4_MODEL_DC_MLE],
+            v4.holdout_records[V4_MODEL_LEGACY_RATIO],
+            n_boot=200,
+            seed=42,
+        )
+        self.assertEqual(
+            ll_boot_direct.mean_delta_rps,
+            v4.bootstrap_holdout_all[0].log_loss_boot.mean_delta_rps,
+        )
+
+        # 5) Sıfır Sızıntı: Hold-Out (2526) skorları ters çevrildiğinde Seçim kararları zerre değişmemeli
+        m_2526_flipped = [replace(m, fthg=0, ftag=6, hthg=0, htag=3) for m in m_2526]
+        v4_mut = run_holdout_v4_evaluation(
+            [*m_2324, *m_2425, *m_2526_flipped],
+            selection_seasons=("2324", "2425"),
+            holdout_seasons=("2526",),
+            first_season_warmup=6,
+            dc_reg_grid=(1.0, 2.0),
+            dc_carry_grid=(0.0, 0.70),
+            dc_xi_grid=(0.0, 0.0015),
+            elo_k_grid=(20.0, 26.0),
+            elo_ha_grid=(55.0,),
+            elo_rev_grid=(0.25,),
+            bootstrap_samples=200,
+            bootstrap_seed=42,
+            use_multiprocessing=False,
+        )
+        self.assertEqual(v4.selected_reg_lambda, v4_mut.selected_reg_lambda)
+        self.assertEqual(v4.selected_carry_weight, v4_mut.selected_carry_weight)
+        self.assertEqual(v4.selected_xi, v4_mut.selected_xi)
+        self.assertEqual(v4.selected_elo_config, v4_mut.selected_elo_config)
+        self.assertEqual(v4.selection_overall, v4_mut.selection_overall)
+        self.assertNotEqual(
+            v4.holdout_overall[V4_MODEL_DC_MLE].rps,
+            v4_mut.holdout_overall[V4_MODEL_DC_MLE].rps,
+        )
+
+        # 6) Çevrimdışı --mode holdout-v4 CLI ve Türkçe Markdown raporu doğrulaması
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_p = Path(tmp_dir)
+            p2324 = tmp_p / "2324.csv"
+            p2425 = tmp_p / "2425.csv"
+            p2526 = tmp_p / "2526.csv"
+            p2324.write_text(csv_2324, encoding="utf-8")
+            p2425.write_text(csv_2425, encoding="utf-8")
+            p2526.write_text(csv_2526, encoding="utf-8")
+            out_v4 = tmp_p / "v4_report.md"
+            rc = main(
+                [
+                    "--csv",
+                    str(p2324),
+                    str(p2425),
+                    str(p2526),
+                    "--mode",
+                    "holdout-v4",
+                    "--selection-seasons",
+                    "2324",
+                    "2425",
+                    "--holdout-seasons",
+                    "2526",
+                    "--warmup",
+                    "6",
+                    "--bootstrap-samples",
+                    "100",
+                    "--output",
+                    str(out_v4),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            v4_md = out_v4.read_text(encoding="utf-8")
+            self.assertIn("GÖREV-15 Walk-Forward Backtest v4", v4_md)
+            self.assertIn(V4_HONEST_MARKET_NOTE_TR, v4_md)
+            self.assertIn("İlk 8 Hafta (`played < 8`)", v4_md)
+            self.assertIn("Lig Ortalaması Ampirik İY/MS Baz Çizgisi", v4_md)
+            self.assertIn("clamped_xg_count", v4_md)
 
 
 if __name__ == "__main__":

@@ -61,6 +61,13 @@ class MatchDetailScreen extends StatelessWidget {
             _HeroMatchBanner(match: match),
             const SizedBox(height: 16),
             MatchOutcomeSummaryCard(prediction: match.prediction),
+            if (match.prediction.marketComparison != null) ...[
+              const SizedBox(height: 12),
+              MarketComparisonCard(
+                prediction: match.prediction,
+                comparison: match.prediction.marketComparison!,
+              ),
+            ],
             const SizedBox(height: 16),
             ScoreProbabilityBar(topScores: match.prediction.topScores),
             if (match.prediction.topHtFt.isNotEmpty ||
