@@ -124,6 +124,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         total_matches = int(bulletin.get("total_matches", 0))
         raw_tr = bulletin.get("track_record")
         track_record: dict[str, Any] = raw_tr if isinstance(raw_tr, dict) else {}
+        raw_coupons = bulletin.get("coupons")
+        coupons_payload: dict[str, Any] = raw_coupons if isinstance(raw_coupons, dict) else {}
         snapshot_path: str | None = None
         if total_matches > 0:
             try:
@@ -146,6 +148,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "total_injuries": int(bulletin.get("total_injuries", 0)),
                     "pending_predictions": int(track_record.get("pending_count", 0)),
                     "settled_predictions": int(track_record.get("settled_count", 0)),
+                    "active_coupons": len(coupons_payload.get("active_coupons", ())),
+                    "settled_coupons": len(coupons_payload.get("settled_coupons", ())),
                     "leagues_count": len(bulletin.get("leagues", ())),
                     "errors": cycle.errors,
                 },

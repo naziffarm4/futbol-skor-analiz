@@ -30,6 +30,11 @@ class MarketMatchOdds:
     p_under25: float | None = None
     bookmakers_count: int = 0
     overround_1x2: float | None = None
+    odds_home: float | None = None
+    odds_draw: float | None = None
+    odds_away: float | None = None
+    odds_over25: float | None = None
+    odds_under25: float | None = None
 
     def to_dict(self) -> dict[str, float | int | str | None]:
         return {
@@ -43,6 +48,11 @@ class MarketMatchOdds:
             "p_under25": self.p_under25,
             "bookmakers_count": self.bookmakers_count,
             "overround_1x2": self.overround_1x2,
+            "odds_home": self.odds_home,
+            "odds_draw": self.odds_draw,
+            "odds_away": self.odds_away,
+            "odds_over25": self.odds_over25,
+            "odds_under25": self.odds_under25,
         }
 
 
@@ -176,8 +186,10 @@ def parse_the_odds_events(
             continue
 
         h2h_samples: list[tuple[float, float, float]] = []
+        h2h_raw_odds: list[tuple[float, float, float]] = []
         overrounds: list[float] = []
         totals_samples: list[tuple[float, float]] = []
+        totals_raw_odds: list[tuple[float, float]] = []
 
         for bm in bookmakers:
             if not isinstance(bm, Mapping):
@@ -219,6 +231,7 @@ def parse_the_odds_events(
                         dv = devig_three_way(odd_h, odd_d, odd_a, method=method)
                         if dv is not None:
                             h2h_samples.append((dv[0], dv[1], dv[2]))
+                            h2h_raw_odds.append((odd_h, odd_d, odd_a))
                             overrounds.append(dv[3])
 
                 elif mkey == "totals":
@@ -244,6 +257,7 @@ def parse_the_odds_events(
                         dv_tot = devig_two_way(odd_over, odd_under, method=method)
                         if dv_tot is not None:
                             totals_samples.append(dv_tot)
+                            totals_raw_odds.append((odd_over, odd_under))
 
         if not h2h_samples:
             continue
@@ -257,8 +271,14 @@ def parse_the_odds_events(
         p_draw = round(mean_d / total_1x2, 6)
         p_away = round(max(0.0, 1.0 - p_home - p_draw), 6)
 
+        odds_home = round(sum(o[0] for o in h2h_raw_odds) / len(h2h_raw_odds), 4)
+        odds_draw = round(sum(o[1] for o in h2h_raw_odds) / len(h2h_raw_odds), 4)
+        odds_away = round(sum(o[2] for o in h2h_raw_odds) / len(h2h_raw_odds), 4)
+
         p_over25: float | None = None
         p_under25: float | None = None
+        odds_over25: float | None = None
+        odds_under25: float | None = None
         if totals_samples:
             n_tot = len(totals_samples)
             mean_o = sum(s[0] for s in totals_samples) / n_tot
@@ -267,6 +287,13 @@ def parse_the_odds_events(
             if tot_ou > 0.0:
                 p_over25 = round(mean_o / tot_ou, 6)
                 p_under25 = round(max(0.0, 1.0 - p_over25), 6)
+            if totals_raw_odds:
+                odds_over25 = round(
+                    sum(o[0] for o in totals_raw_odds) / len(totals_raw_odds), 4
+                )
+                odds_under25 = round(
+                    sum(o[1] for o in totals_raw_odds) / len(totals_raw_odds), 4
+                )
 
         avg_overround = round(sum(overrounds) / len(overrounds), 4) if overrounds else None
 
@@ -282,6 +309,11 @@ def parse_the_odds_events(
                 p_under25=p_under25,
                 bookmakers_count=n_bm,
                 overround_1x2=avg_overround,
+                odds_home=odds_home,
+                odds_draw=odds_draw,
+                odds_away=odds_away,
+                odds_over25=odds_over25,
+                odds_under25=odds_under25,
             )
         )
 

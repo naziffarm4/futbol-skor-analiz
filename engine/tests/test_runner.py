@@ -785,6 +785,7 @@ class RunnerAndServiceTests(unittest.TestCase):
             "leagues_meta",
             "calibration",
             "track_record",
+            "coupons",
             "leagues",
         }
         self.assertEqual(set(exported.keys()), expected_keys)

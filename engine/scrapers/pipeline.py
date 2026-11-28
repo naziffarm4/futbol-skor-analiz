@@ -42,12 +42,15 @@ from engine.scrapers.injuries import (
 )
 from engine.scrapers.sources import (
     ESPN_LEAGUE_SLUGS,
+    IDDAA_TR_SOURCE_NAME,
     ApiFootballAdapter,
     ApiFootballLeagueData,
     ESPNAdapter,
     ESPNLeagueData,
     FootballDataAdapter,
     FootballDataLeagueData,
+    IddaaMatchOdds,
+    IddaaTrAdapter,
     PlayerStatsAdapter,
     PlayerStatsLeagueData,
     QuotaBudgetTracker,
@@ -57,6 +60,7 @@ from engine.scrapers.sources import (
     TheOddsApiAdapter,
     TheOddsLeagueData,
     UnderstatAdapter,
+    build_iddaa_odds_map,
     make_source_diagnostic,
 )
 from engine.scrapers.sources.espn import parse_espn_scoreboard_json
@@ -66,6 +70,7 @@ logger = logging.getLogger(__name__)
 CANONICAL_SOURCE_ORDER: tuple[str, ...] = (
     "API-Football",
     "TheOddsAPI",
+    IDDAA_TR_SOURCE_NAME,
     "ESPN",
     "Football-Data",
     "Understat",
@@ -177,6 +182,7 @@ class LeaguePipelineResult:
     persisted: bool
     team_metrics: dict[int, TeamMultiSourceMetrics] = field(default_factory=dict)
     market_odds: dict[tuple[int, int], dict[str, float]] = field(default_factory=dict)
+    iddaa_odds: dict[tuple[int, int], dict[str, Any]] = field(default_factory=dict)
     sources_used: list[str] = field(default_factory=lambda: ["Transfermarkt"])
     sources_total: int = 5
     source_diagnostics: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -189,6 +195,7 @@ class LeaguePipelineResult:
             "matches": [m.to_db_payload() for m in self.matches],
             "injuries": [i.to_db_payload() for i in self.injuries],
             "market_odds": {f"{h}:{a}": dict(v) for (h, a), v in self.market_odds.items()},
+            "iddaa_odds": {f"{h}:{a}": dict(v) for (h, a), v in self.iddaa_odds.items()},
             "sources_used": list(self.sources_used),
             "sources_total": self.sources_total,
             "source_diagnostics": dict(self.source_diagnostics),
@@ -204,6 +211,7 @@ class PipelineResult:
     injuries: list[Injury] = field(default_factory=list)
     team_metrics: dict[int, TeamMultiSourceMetrics] = field(default_factory=dict)
     market_odds: dict[tuple[int, int], dict[str, float]] = field(default_factory=dict)
+    iddaa_odds: dict[tuple[int, int], dict[str, Any]] = field(default_factory=dict)
     sources_used: list[str] = field(default_factory=list)
     sources_total: int = 5
     source_diagnostics: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -217,6 +225,7 @@ class PipelineResult:
             "matches": [mt.to_db_payload() for mt in self.matches],
             "injuries": [inj.to_db_payload() for inj in self.injuries],
             "market_odds": {f"{h}:{a}": dict(v) for (h, a), v in self.market_odds.items()},
+            "iddaa_odds": {f"{h}:{a}": dict(v) for (h, a), v in self.iddaa_odds.items()},
             "sources_used": list(self.sources_used),
             "sources_total": self.sources_total,
             "source_diagnostics": dict(self.source_diagnostics),
@@ -245,6 +254,7 @@ class IngestionPipeline:
         api_football_adapter: ApiFootballAdapter | None = None,
         odds_adapter: TheOddsApiAdapter | None = None,
         player_stats_adapter: PlayerStatsAdapter | None = None,
+        iddaa_adapter: IddaaTrAdapter | None = None,
     ) -> None:
         both_mocked = fixtures_scraper is not None and injuries_scraper is not None
         if enable_multi_source is None:
@@ -307,9 +317,16 @@ class IngestionPipeline:
             and not explicit_core_bundle
             and player_stats_adapter is None
         )
+        auto_iddaa = (
+            self._enable_multi_source
+            and not explicit_core_bundle
+            and self._owns_http
+            and iddaa_adapter is None
+        )
         self._owns_af = auto_af
         self._owns_odds = auto_odds
         self._owns_player_stats = auto_player_stats
+        self._owns_iddaa = auto_iddaa
 
         self.api_football_adapter = api_football_adapter or (
             ApiFootballAdapter(tracker=shared_tracker) if auto_af else None
@@ -320,6 +337,7 @@ class IngestionPipeline:
         self.player_stats_adapter = player_stats_adapter or (
             PlayerStatsAdapter() if auto_player_stats else None
         )
+        self.iddaa_adapter = iddaa_adapter or (IddaaTrAdapter() if auto_iddaa else None)
 
     def close(self) -> None:
         if self._owns_http:
@@ -338,6 +356,8 @@ class IngestionPipeline:
             self.odds_adapter.close()
         if self._owns_player_stats and self.player_stats_adapter is not None:
             self.player_stats_adapter.close()
+        if self._owns_iddaa and self.iddaa_adapter is not None:
+            self.iddaa_adapter.close()
 
     def __enter__(self) -> IngestionPipeline:
         return self
@@ -395,23 +415,25 @@ class IngestionPipeline:
             return
         start_d = reference_date or date.today()
         end_d = start_d + timedelta(days=21)
-        lookback_d = start_d - timedelta(days=1)
-        cal_dates: list[date] = []
+        lookback_d = start_d - timedelta(days=5)
+        past_cal_dates: list[date] = []
+        future_cal_dates: list[date] = []
         for raw_d in espn_data.calendar_dates:
             try:
                 parsed_d = date.fromisoformat(raw_d[:10])
             except ValueError:
                 continue
-            if lookback_d <= parsed_d <= end_d:
-                cal_dates.append(parsed_d)
+            if lookback_d <= parsed_d < start_d:
+                past_cal_dates.append(parsed_d)
+            elif start_d <= parsed_d <= end_d:
+                future_cal_dates.append(parsed_d)
 
         # ESPN soccer scoreboard tireli tarih aralığını (YYYYMMDD-YYYYMMDD) HTTP 400 ile reddeder;
-        # takvimdeki gerçek maç günleri (veya 7 günlük pencere) tekil YYYYMMDD olarak sorgulanır.
-        query_dates = (
-            sorted(set(cal_dates))[:8]
-            if cal_dates
-            else [start_d + timedelta(days=offset) for offset in range(7)]
-        )
+        # takvimdeki gerçek maç günleri (son 5 gün İY/MS tamamlama + gelecek hafta) tekil YYYYMMDD sorgulanır.
+        if past_cal_dates or future_cal_dates:
+            query_dates = sorted(set(past_cal_dates))[-3:] + sorted(set(future_cal_dates))[:6]
+        else:
+            query_dates = [start_d + timedelta(days=offset) for offset in range(7)]
 
         slug = ESPN_LEAGUE_SLUGS[league_id]
         url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard"
@@ -427,7 +449,11 @@ class IngestionPipeline:
                     headers={"Accept": "application/json"},
                 )
                 if resp.status_code == 200:
-                    for fx in parse_espn_scoreboard_json(resp.json()):
+                    day_fixtures = self.espn_adapter.enrich_missing_ht_scores(
+                        league_id,
+                        parse_espn_scoreboard_json(resp.json()),
+                    )
+                    for fx in day_fixtures:
                         key = (
                             fold_ascii(fx.home_team),
                             fold_ascii(fx.away_team),
@@ -443,6 +469,87 @@ class IngestionPipeline:
                     q_date.isoformat(),
                     exc,
                 )
+
+    def _backfill_espn_recent_finished_ht(
+        self,
+        league_id: LeagueId,
+        matches: Sequence[Match],
+        teams: Sequence[Team],
+        espn_data: ESPNLeagueData | None,
+        *,
+        fd_data: FootballDataLeagueData | None = None,
+        af_data: ApiFootballLeagueData | None = None,
+        resolver: TeamAliasResolver,
+        reference_date: date | None = None,
+    ) -> None:
+        """Son 7 günde biten ve İY skoru eksik kalan maçların takvim günlerini ESPN'den tamamlar."""
+        if self.espn_adapter is None or espn_data is None or not espn_data.calendar_dates:
+            return
+        cal_set = {d[:10] for d in espn_data.calendar_dates if len(d) >= 10}
+        if not cal_set:
+            return
+
+        known_ht_pairs: set[tuple[str, str]] = set()
+        if fd_data is not None:
+            for fm in fd_data.matches:
+                if fm.hthg is not None and fm.htag is not None:
+                    known_ht_pairs.add((resolver.resolve_key(fm.home_team), resolver.resolve_key(fm.away_team)))
+        if af_data is not None:
+            for raw_h, raw_a in af_data.ht_scores:
+                known_ht_pairs.add((resolver.resolve_key(raw_h), resolver.resolve_key(raw_a)))
+        for ef in espn_data.fixtures:
+            if ef.ht_home_score is not None and ef.ht_away_score is not None:
+                known_ht_pairs.add((resolver.resolve_key(ef.home_team), resolver.resolve_key(ef.away_team)))
+
+        key_by_id = {t.id: resolver.resolve_key(t.name) for t in teams if t.id is not None}
+        ref_d = reference_date or date.today()
+        missing_dates: set[date] = set()
+        for m in matches:
+            if m.status != MatchStatus.FINISHED:
+                continue
+            if m.ht_home_score is not None and m.ht_away_score is not None:
+                continue
+            if m.home_score == 0 and m.away_score == 0:
+                continue
+            pair = (key_by_id.get(m.home_team_id, ""), key_by_id.get(m.away_team_id, ""))
+            if pair in known_ht_pairs:
+                continue
+            m_day = m.match_date.date()
+            if 0 <= (ref_d - m_day).days <= 7 and m_day.isoformat() in cal_set:
+                missing_dates.add(m_day)
+
+        if not missing_dates:
+            return
+
+        slug = ESPN_LEAGUE_SLUGS[league_id]
+        url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard"
+        existing_pairs = {
+            (fold_ascii(fx.home_team), fold_ascii(fx.away_team), fx.match_date[:10])
+            for fx in espn_data.fixtures
+        }
+        for q_date in sorted(missing_dates)[-4:]:
+            try:
+                resp = self.espn_adapter._client.get(
+                    url,
+                    params={"dates": f"{q_date:%Y%m%d}"},
+                    headers={"Accept": "application/json"},
+                )
+                if resp.status_code == 200:
+                    day_fixtures = self.espn_adapter.enrich_missing_ht_scores(
+                        league_id,
+                        parse_espn_scoreboard_json(resp.json()),
+                    )
+                    for fx in day_fixtures:
+                        key = (
+                            fold_ascii(fx.home_team),
+                            fold_ascii(fx.away_team),
+                            fx.match_date[:10],
+                        )
+                        if key not in existing_pairs:
+                            existing_pairs.add(key)
+                            espn_data.fixtures.append(fx)
+            except Exception as exc:
+                logger.debug("ESPN geçmiş İY günü sorgusu başarısız (%s): %s", q_date.isoformat(), exc)
 
     def _synthesize_fallback_fixtures(
         self,
@@ -872,12 +979,13 @@ class IngestionPipeline:
         af_data: ApiFootballLeagueData | None = None
         odds_data: TheOddsLeagueData | None = None
         player_stats_data: PlayerStatsLeagueData | None = None
+        iddaa_matches: list[IddaaMatchOdds] = []
         ps_diag_key = ""
         sources_used: list[str] = []
         source_diagnostics: dict[str, dict[str, Any]] = {}
 
         if self._enable_multi_source:
-            with ThreadPoolExecutor(max_workers=6) as pool:
+            with ThreadPoolExecutor(max_workers=7) as pool:
                 fut_espn = (
                     pool.submit(self.espn_adapter.fetch_league, league_id)
                     if self.espn_adapter is not None
@@ -923,6 +1031,11 @@ class IngestionPipeline:
                         season=active_season,
                     )
                     if self.player_stats_adapter is not None
+                    else None
+                )
+                fut_iddaa = (
+                    pool.submit(self.iddaa_adapter.fetch_league, league_id)
+                    if self.iddaa_adapter is not None
                     else None
                 )
 
@@ -1004,6 +1117,18 @@ class IngestionPipeline:
                         )
                         source_diagnostics["PlayerStats"] = make_source_diagnostic(
                             "PlayerStats", ok=False, error=str(exc)
+                        )
+
+                if fut_iddaa is not None:
+                    try:
+                        iddaa_matches, iddaa_diag = fut_iddaa.result()
+                        source_diagnostics[IDDAA_TR_SOURCE_NAME] = iddaa_diag
+                        if iddaa_diag.get("ok"):
+                            sources_used.append(IDDAA_TR_SOURCE_NAME)
+                    except Exception as exc:
+                        logger.warning("İddaa yürütme hatası (%s): %s", league_id.value, exc)
+                        source_diagnostics[IDDAA_TR_SOURCE_NAME] = make_source_diagnostic(
+                            IDDAA_TR_SOURCE_NAME, ok=False, error=str(exc)
                         )
 
             if self.understat_adapter is not None:
@@ -1125,6 +1250,7 @@ class IngestionPipeline:
 
         team_metrics: dict[int, TeamMultiSourceMetrics] = {}
         market_odds: dict[tuple[int, int], dict[str, float]] = {}
+        iddaa_odds: dict[tuple[int, int], dict[str, Any]] = {}
         sources_total = 5
 
         if not self._enable_multi_source:
@@ -1154,6 +1280,17 @@ class IngestionPipeline:
                     note="Erişim engeli; çoklu kaynak yedeği devrede",
                     error=str(first_tm_err) if first_tm_err is not None else "Veri alınamadı",
                 )
+
+            self._backfill_espn_recent_finished_ht(
+                league_id,
+                match_models,
+                team_models,
+                espn_data,
+                fd_data=fd_data,
+                af_data=af_data,
+                resolver=resolver,
+                reference_date=reference_date,
+            )
 
             match_models, confirmed_scores = cross_validate_match_scores(
                 match_models,
@@ -1228,6 +1365,13 @@ class IngestionPipeline:
                 odds_data=odds_data,
                 football_data=fd_data,
             )
+            iddaa_odds = build_iddaa_odds_map(
+                team_models,
+                league_id=league_id,
+                resolver=resolver,
+                iddaa_matches=iddaa_matches,
+                market_odds=market_odds,
+            )
             sources_used = _order_sources(sources_used)
             sources_total = max(5, len(source_diagnostics), len(sources_used))
 
@@ -1270,6 +1414,7 @@ class IngestionPipeline:
             persisted=persisted,
             team_metrics=team_metrics,
             market_odds=market_odds,
+            iddaa_odds=iddaa_odds,
             sources_used=sources_used,
             sources_total=sources_total,
             source_diagnostics=source_diagnostics,
@@ -1309,6 +1454,7 @@ class IngestionPipeline:
             combined.injuries.extend(res.injuries)
             combined.team_metrics.update(res.team_metrics)
             combined.market_odds.update(res.market_odds)
+            combined.iddaa_odds.update(res.iddaa_odds)
             combined.sources_total = max(combined.sources_total, res.sources_total)
 
             for s in res.sources_used:

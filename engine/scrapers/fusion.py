@@ -120,13 +120,14 @@ _ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
     "basaksehir": (
         "basaksehir",
         "istanbul basaksehir",
+        "ist basaksehir",
         "rams basaksehir",
         "medipol basaksehir",
         "basaksehir fk",
         "buyuksehir bld",
     ),
     "kasimpasa": ("kasimpasa", "kasimpasa sk"),
-    "rizespor": ("rizespor", "caykur rizespor", "c rizespor"),
+    "rizespor": ("rizespor", "caykur rizespor", "c rizespor", "c rize"),
     "goztepe": ("goztepe", "goztepe sk"),
     "eyupspor": ("eyupspor", "ikas eyupspor", "eyup"),
     "samsunspor": ("samsunspor", "reeder samsunspor", "yilport samsunspor", "samsun"),
@@ -134,12 +135,12 @@ _ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
     "antalyaspor": ("antalyaspor", "onvo antalyaspor", "bitexen antalyaspor", "antalya"),
     "konyaspor": ("konyaspor", "tumosan konyaspor", "arabam com konyaspor", "ittifak holding konyaspor", "konya"),
     "kayserispor": ("kayserispor", "bellona kayserispor", "mondihome kayserispor", "yukatel kayserispor", "kayseri"),
-    "gaziantep": ("gaziantep", "gaziantep fk", "gazisehir gaziantep"),
+    "gaziantep": ("gaziantep", "gaziantep fk", "gazisehir gaziantep", "g antep"),
     "hatayspor": ("hatayspor", "atakas hatayspor", "hatay"),
     "adana demirspor": ("adana demirspor", "demirspor", "ads"),
     "bodrum": ("bodrum", "bodrum fk", "bodrumspor", "sipay bodrum", "sipay bodrum fk"),
     "sivasspor": ("sivasspor", "net global sivasspor", "ems yapi sivasspor", "demir grup sivasspor", "sivas"),
-    "karagumruk": ("karagumruk", "fatih karagumruk", "vavacars fatih karagumruk"),
+    "karagumruk": ("karagumruk", "fatih karagumruk", "f karagumruk", "vavacars fatih karagumruk"),
     "kocaelispor": ("kocaelispor", "kocaeli"),
     "genclerbirligi": ("genclerbirligi", "genclerbirligi sk"),
     "corum": ("corum", "corum fk", "ahlatci corum", "ahlatci corum fk"),
@@ -167,10 +168,10 @@ _ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
     "leicester": ("leicester", "leicester city"),
     "ipswich": ("ipswich", "ipswich town"),
     "leeds": ("leeds", "leeds united", "leeds utd"),
-    "sheffield united": ("sheffield utd", "sheffield united"),
+    "sheffield united": ("sheffield utd", "sheffield united", "sheff utd", "sheff united"),
     "luton": ("luton", "luton town"),
-    "aston villa": ("aston villa", "villa"),
-    "crystal palace": ("crystal palace", "palace"),
+    "aston villa": ("aston villa", "a villa", "villa"),
+    "crystal palace": ("crystal palace", "c palace", "palace"),
     "sunderland": ("sunderland", "sunderland afc"),
     "burnley": ("burnley", "burnley fc"),
     # La Liga
@@ -178,6 +179,7 @@ _ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
         "atletico",
         "atletico madrid",
         "atletico de madrid",
+        "atl madrid",
         "ath madrid",
         "club atletico de madrid",
     ),
@@ -189,22 +191,23 @@ _ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
         "athletic club bilbao",
     ),
     "celta vigo": ("celta", "celta vigo", "rc celta", "celta de vigo", "rc celta de vigo"),
-    "real betis": ("betis", "real betis", "real betis balompie"),
-    "real sociedad": ("sociedad", "real sociedad", "real sociedad de futbol"),
+    "real betis": ("betis", "real betis", "r betis", "real betis balompie"),
+    "real sociedad": ("sociedad", "real sociedad", "r sociedad", "real sociedad de futbol"),
     "alaves": ("alaves", "deportivo alaves"),
     "espanyol": ("espanyol", "rcd espanyol", "rcd espanyol de barcelona", "espanyol barcelona"),
-    "rayo vallecano": ("rayo", "rayo vallecano", "vallecano"),
+    "rayo vallecano": ("rayo", "rayo vallecano", "r vallecano", "vallecano"),
     "mallorca": ("mallorca", "rcd mallorca"),
-    "valladolid": ("valladolid", "real valladolid", "real valladolid cf"),
+    "valladolid": ("valladolid", "real valladolid", "r valladolid", "real valladolid cf"),
     "las palmas": ("las palmas", "ud las palmas"),
     "leganes": ("leganes", "cd leganes"),
     "osasuna": ("osasuna", "ca osasuna"),
-    "real madrid": ("real madrid", "real madrid cf"),
+    "real madrid": ("real madrid", "r madrid", "real madrid cf"),
     "barcelona": ("barcelona", "fc barcelona", "barca"),
-    "real oviedo": ("oviedo", "real oviedo"),
+    "real oviedo": ("oviedo", "real oviedo", "r oviedo"),
     "deportivo la coruna": (
         "deportivo",
         "rc deportivo",
+        "dep la coruna",
         "deportivo la coruna",
         "deportivo de la coruna",
     ),
@@ -225,7 +228,7 @@ _ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
         "paris st germain",
         "paris saint germain fc",
     ),
-    "saint etienne": ("st etienne", "saint etienne", "as saint etienne"),
+    "saint etienne": ("st etienne", "as st etienne", "saint etienne", "as saint etienne"),
     "marseille": (
         "marseille",
         "marsilya",
@@ -728,6 +731,25 @@ def build_market_odds_map(
                 entry["p_under25"] = om.p_under25
             if om.overround_1x2 is not None:
                 entry["overround_1x2"] = om.overround_1x2
+            if (
+                om.odds_home is not None
+                and om.odds_draw is not None
+                and om.odds_away is not None
+                and om.odds_home > 1.0
+                and om.odds_draw > 1.0
+                and om.odds_away > 1.0
+            ):
+                entry["odds_home"] = om.odds_home
+                entry["odds_draw"] = om.odds_draw
+                entry["odds_away"] = om.odds_away
+            if (
+                om.odds_over25 is not None
+                and om.odds_under25 is not None
+                and om.odds_over25 > 1.0
+                and om.odds_under25 > 1.0
+            ):
+                entry["odds_over25"] = om.odds_over25
+                entry["odds_under25"] = om.odds_under25
             market_map[(hid, aid)] = entry
 
     return market_map
@@ -964,14 +986,29 @@ def cross_validate_match_scores(
                 ak = alias.resolve_key(ef.away_team)
                 if hk and ak:
                     finished_lookup[(hk, ak)] = (ef.home_score, ef.away_score)
+                    if ef.ht_home_score is not None and ef.ht_away_score is not None:
+                        ht_lookup.setdefault((hk, ak), (ef.ht_home_score, ef.ht_away_score))
     if api_football_data is not None:
+        for sm in api_football_data.matches:
+            if sm.status == MatchStatus.FINISHED and sm.home_score is not None and sm.away_score is not None:
+                hk = alias.resolve_key(sm.home_team_name)
+                ak = alias.resolve_key(sm.away_team_name)
+                if hk and ak:
+                    finished_lookup.setdefault((hk, ak), (sm.home_score, sm.away_score))
         for (raw_h, raw_a), ht_pair in api_football_data.ht_scores.items():
             hk = alias.resolve_key(raw_h)
             ak = alias.resolve_key(raw_a)
             if hk and ak:
                 ht_lookup.setdefault((hk, ak), ht_pair)
 
-    if not finished_lookup and not ht_lookup:
+    has_zero_zero_without_ht = any(
+        m.status == MatchStatus.FINISHED
+        and m.home_score == 0
+        and m.away_score == 0
+        and (m.ht_home_score is None or m.ht_away_score is None)
+        for m in matches
+    )
+    if not finished_lookup and not ht_lookup and not has_zero_zero_without_ht:
         return matches, 0
 
     confirmed = 0
@@ -999,6 +1036,8 @@ def cross_validate_match_scores(
             and updated_m.away_score is not None
         ):
             ht_score = ht_lookup.get(pair)
+            if ht_score is None and updated_m.home_score == 0 and updated_m.away_score == 0:
+                ht_score = (0, 0)
             if (
                 ht_score is not None
                 and 0 <= ht_score[0] <= updated_m.home_score

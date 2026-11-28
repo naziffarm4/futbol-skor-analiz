@@ -146,7 +146,32 @@ def merge_jsonl_records(
         cand_ts = str(rec.get(sort_field) or "")
         exist_ts = str(existing.get(sort_field) or "")
         if cand_ts and (not exist_ts or cand_ts < exist_ts):
-            by_key[key] = rec
+            if existing.get("actual_ht_ft") is not None and rec.get("actual_ht_ft") is None:
+                enriched = dict(rec)
+                for ht_field in (
+                    "ht_home_score",
+                    "ht_away_score",
+                    "actual_ht_ft",
+                    "hit_ht_ft_top1",
+                    "hit_ht_ft_top3",
+                    "log_loss_ht_ft",
+                ):
+                    enriched[ht_field] = existing.get(ht_field)
+                by_key[key] = enriched
+            else:
+                by_key[key] = rec
+        elif existing.get("actual_ht_ft") is None and rec.get("actual_ht_ft") is not None:
+            enriched = dict(existing)
+            for ht_field in (
+                "ht_home_score",
+                "ht_away_score",
+                "actual_ht_ft",
+                "hit_ht_ft_top1",
+                "hit_ht_ft_top3",
+                "log_loss_ht_ft",
+            ):
+                enriched[ht_field] = rec.get(ht_field)
+            by_key[key] = enriched
 
     merged = sorted(
         by_key.values(),

@@ -78,3 +78,48 @@ Her bahis bürosu için $q_i = 1 / \text{oran}_i$ ve toplam marj $S = \sum q_i$ 
 | **Gazişehir Gaziantep vs Amed SK** | `2026-11-28T16:00:00Z` | 21 | `1.0835` | `%28.10` / `%25.76` / `%46.14` | `%56.40` / `%43.60` |
 | **Çorum FK vs Kocaelispor** | `2026-11-29T10:30:00Z` | 20 | `1.0853` | `%49.66` / `%26.70` / `%23.64` | `%49.74` / `%50.26` |
 | **Eyüpspor vs Başakşehir** | `2026-11-29T13:00:00Z` | 20 | `1.0856` | `%14.08` / `%19.82` / `%66.10` | `%59.78` / `%40.22` |
+
+---
+
+## 5. Türkiye Yasal İddaa Program JSON Uç Noktaları ve Yedekleme Mimarisi (GÖREV-18 Faz 0)
+
+Sanal kasa (paper-trading) ve MBS kurallı kupon motoru için yalnızca standart `httpx` GET ve dürüst `User-Agent: FutbolSkorAnaliz/1.0 (+https://github.com/naziffarm4/futbol-skor-analiz)` başlığıyla (sıfır bot/WAF/Cloudflare atlatma, başsız tarayıcı yok, `timeout=10s`, `follow_redirects=True`) Türkiye yasal İddaa ve bayii uç noktaları canlı ortamda sınanmıştır.
+
+### 5.1. Faz 0 Canlı HTTP Erişim Test Tablosu
+
+| # | Test Edilen Uç Nokta | HTTP Durumu | Content-Type | CDN / WAF | Yanıt Boyutu & Canlı Bulgu |
+|---:|---|---:|---|---|---|
+| **1** | `https://sportsbookv2.iddaa.com/sportsbook/events?st=1&type=0&version=0` | `200 OK` | `application/json; charset=utf-8` | `MerlinCDN` (`cf=False`) | **1.98 MB JSON** — 554 futbol etkinliği; 4 hedef ligde **24 canlı maç**, gerçek `mbc` (MBS), `1X2`, `2.5 Alt/Üst`, `KG Var/Yok` ve `9'lu İY/MS` oranları doğrulandı (**Birincil Resmi Kaynak**) |
+| **2** | `https://sportsbookv2.iddaa.com/sportsbook/competitions` | `200 OK` | `application/json; charset=utf-8` | `MerlinCDN` (`cf=False`) | **58 KB JSON** — 400 turnuva tanımı (`ci=584` Türkiye Süper Lig, `ci=43` İngiltere Premier Lig, `ci=129` İspanya La Liga, `ci=381` Fransa Ligue 1) |
+| **3** | `https://sportsbookv2.iddaa.com/sportsbook/get_market_config` | `200 OK` | `application/json; charset=utf-8` | `MerlinCDN` (`cf=False`) | Resmi pazar alt-tip sözlüğü doğrulandı (`1_1` Maç Sonucu, `2_101` Alt/Üst, `2_89` Karşılıklı Gol, `2_90` 1. Yarı / Maç Sonucu) |
+| **4** | `https://bulten.nesine.com/api/bulten/getprebultenfull` | `200 OK` | `application/json; charset=utf-8` | Doğrudan (`cf=False`) | **7.86 MB JSON** — 1141 bülten etkinliği; İddaa merkezi sistemiyle birebir aynı lig kodlarını (`LC=584, 43, 129, 381`) ve pazar alt-tiplerini (`MT/MST`, `EMBS`) döndürür (**İkincil Yasal Bayii Yedeği**) |
+| **5** | `https://sportsbook.iddaa.com/sportsbook/events?st=1&type=0&version=0` | `404 Not Found` | `text/html` | `MerlinCDN` | Eski `v1` alt alanı kullanımdan kalkmış (`sportsbookv2` aktif) |
+| **6** | `https://api.iddaa.com/sportsbook/events?st=1&type=0&version=0` | `404 Not Found` | `text/html` | `nginx` | Kamuya açık bülten yolu bu alt alanda tanımlı değil |
+| **7** | `https://cdnsb.nesine.com/api/bulten/getprebultenfull` | `200 OK` | `text/html; charset=utf-8` | Doğrudan | HTML ana sayfa kabuğu döndürüyor (JSON uç noktası `bulten.nesine.com` üzerindedir) |
+| **8** | `https://www.bilyoner.com/api/v3/mobile/aggregator/gamelist/all/v1?tab=1` | `400 Bad Request` | `application/json` | `cloudflare` (`cf=True`) | Oturum/kimlik başlığı olmadan `{"code":40319}` döndürür; kullanılmaz |
+| **9** | `https://www.misli.com/api/web/v1/sportsbook/event/0?sportType=SOCCER` | `200 OK` | `text/html` | Doğrudan | SPA HTML kabuğu döndürür; ham JSON değildir |
+| **10** | `https://www.tuttur.com/api/v2/bulletin/football` | `200 OK` | `text/html; charset=utf-8` | `cloudflare` (`cf=True`) | Cloudflare arkasında SPA HTML kabuğu döndürür; kullanılmaz |
+| **11** | `https://www.oley.com/api/v1/bulletin/pre` | `404 Not Found` | `text/html; charset=utf-8` | Doğrudan | Kamuya açık JSON uç noktası mevcut değil |
+| **12** | `https://vd.mackolik.com/livedata?group=0` | `200 OK` | `text/plain; charset=utf-8` | `nginx` | Canlı skor dizisi döndürür; tam maç öncesi MBS ve 9'lu İY/MS oran bülteni içermez |
+| **13** | `https://arsiv.mackolik.com/AjaxHandlers/IddaaHandler.aspx?command=morebets` | `406 Not Acceptable` | `text/html` | `nginx` | Standart dış istemci başlığı reddedildi |
+
+### 5.2. Resmi İddaa / Nesine Lig ve Pazar Eşleme Şeması (`engine/scrapers/sources/iddaa_tr.py`)
+
+- **Hedef 4 Lig Kimlikleri (Kupa, Kadın, U19/U21, Alt Lig ve Özel Bahis Ayrımı):**
+  - `super_lig` -> `ci / LC = 584` (`Türkiye Süper Lig`; `80674..80677` kulüp özel ve `69905` haftalık özel bahis marketleri kesin olarak dışlanır)
+  - `premier_league` -> `ci / LC = 43` (`İngiltere Premier Lig`; `33472` Premier Lig 2, `151` EFL Kupası ve `52` Championship dışlanır)
+  - `la_liga` -> `ci / LC = 129` (`İspanya La Liga`; `1951` La Liga 2 ve RFEF/Juvenil grupları dışlanır)
+  - `ligue_1` -> `ci / LC = 381` (`Fransa Ligue 1`; `614` Ligue 2, `343` Fransa Kupası ve U19 ligleri dışlanır)
+- **MBS ve Pazar Kodları:**
+  - **MBS (`mbs`):** İddaa `event.mbc` (veya MS 1X2 market `mbc`), Nesine `EMBS` / `MBS` (`>= 1` tamsayı).
+  - **MS 1/X/2 (`t=1, st=1` / `MT=1, MST=1`):** İddaa gösterimindeki `"1"`, `"0"`, `"2"` çıktıları kanonik `"1"`, `"X"`, `"2"` anahtarlarına dönüştürülür.
+  - **2.5 Alt/Üst (`t=2, st=101, sov="2.5"` / `MT=2, MST=101, SOV=2.5`):** `"Alt"` ve `"Üst"` anahtarları (`st=60` ilk yarı Alt/Üst pazarından kesin olarak ayrılır).
+  - **Karşılıklı Gol (`t=2, st=89` / `MT=2, MST=89`):** `"Var"` -> `"KG Var"`, `"Yok"` -> `"KG Yok"` (`st=720` ilk yarı KG pazarından kesin olarak ayrılır).
+  - **9'lu İY/MS (`t=2, st=90` / `MT=2, MST=90`):** İddaa'daki `"0"` beraberlik sembolü `"X"` ile normalize edilerek `"1/1"`, `"1/X"`, `"1/2"`, `"X/1"`, `"X/X"`, `"X/2"`, `"2/1"`, `"2/X"`, `"2/2"` olarak 9 tam kombinasyona eşlenir.
+
+### 5.3. Coğrafi Erişim (TR vs ABD GitHub Actions), 6 Saatlik Önbellek ve Dürüst Yedekleme
+
+1. **6 Saatlik Disk Önbelleği (`engine/data/api_cache/iddaa_tr_cache.json`):** `IddaaTrAdapter`, başarılı resmi bülten çekimlerini 6 saat (`21600` saniye) boyunca atomik JSON önbelleğinde saklar; aynı penceredeki lig ve kupon çözümlemeleri ek ağ çağrısı yapmaz.
+2. **Yerel (Türkiye) vs GitHub Actions (`ubuntu-latest` ABD Veri Merkezi IP'si):** `MerlinCDN` (`sportsbookv2.iddaa.com`) ve `bulten.nesine.com` Türkiye IP'lerinden doğrudan HTTP `200 OK` döndürürken, yurt dışı veri merkezi IP'lerinde coğrafi kısıtlama (HTTP `403` / zaman aşımı) uygulayabilir. Kesinlikle proxy veya WAF atlatma kullanılmaz.
+3. **Dürüst Yedekleme (`odds_source = "TheOddsAPI-Fallback"`):** Bir maça ait `Iddaa-TR` verisi bültende henüz açılmamışsa veya CI ortamında coğrafi kısıta takılmışsa, yalnızca maç için gerçek **The Odds API** verisi mevcut olduğunda konsensüs ondalık oranlar (`odds_home`, `odds_draw`, `odds_away`, `odds_over25`, `odds_under25`) ve piyasa olasılıklarından türetilen zımni Poisson `(lambda_home, lambda_away)` dağılımı üzerinden standart İddaa marjıyla (`KG` için `0.86 / p`, `İY/MS` için `0.84 / p`) yedek oran üretilir ve kaynak açıkça `"TheOddsAPI-Fallback"` olarak etiketlenir. Ne `Iddaa-TR` ne de `TheOddsAPI` verisi bulunan maçlar için **asla sahte oran uydurulmaz** (`None` döner).
+

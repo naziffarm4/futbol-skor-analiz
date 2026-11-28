@@ -13,11 +13,13 @@ import 'package:futbol_skor_bulteni/config/constants.dart';
 import 'package:futbol_skor_bulteni/config/theme.dart';
 import 'package:futbol_skor_bulteni/main.dart';
 import 'package:futbol_skor_bulteni/models/analysis_model.dart';
+import 'package:futbol_skor_bulteni/models/coupon_model.dart';
 import 'package:futbol_skor_bulteni/models/injury_model.dart';
 import 'package:futbol_skor_bulteni/models/league_model.dart';
 import 'package:futbol_skor_bulteni/models/match_model.dart';
 import 'package:futbol_skor_bulteni/models/prediction_model.dart';
 import 'package:futbol_skor_bulteni/models/track_record_model.dart';
+import 'package:futbol_skor_bulteni/screens/coupons_screen.dart';
 import 'package:futbol_skor_bulteni/screens/match_detail_screen.dart';
 import 'package:futbol_skor_bulteni/screens/track_record_screen.dart';
 import 'package:futbol_skor_bulteni/services/bulletin_api_service.dart';
@@ -2433,6 +2435,479 @@ void main() {
         expect(find.byType(LinearProgressIndicator), findsNothing);
         expect(
           find.text('Önce: 0.9845 -> Sonra: 0.9712'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    test(
+      'Test 24: GÖREV-18 CouponModel, CouponBankrollModel, TrackRecord.couponBankroll ve fetchCoupons sözleşme/geri uyumluluk testi',
+      () async {
+        // 1. Eksik kupon verisinde eski bülten geriye dönük uyumluluğu
+        final legacyBulletin = BulletinData.fromJson(const <String, dynamic>{
+          'generated_at': '2026-11-28T12:00:00Z',
+          'season': '2026-2027',
+          'leagues': <dynamic>[],
+        });
+        expect(legacyBulletin.coupons.activeCoupons, isEmpty);
+        expect(legacyBulletin.coupons.settledCoupons, isEmpty);
+        expect(legacyBulletin.coupons.bankroll.initialBankroll, 1000.0);
+        expect(legacyBulletin.coupons.bankroll.currentBankroll, 1000.0);
+        expect(legacyBulletin.coupons.bankroll.formattedRoi, 'Bekleniyor');
+        expect(legacyBulletin.trackRecord.couponBankroll.currentBankroll, 1000.0);
+
+        // 2. Oran kaynağı rozetleri, EV ve MBS biçimlendirme
+        final legIddaa = CouponLegModel.fromJson(const <String, dynamic>{
+          'match_key': 'super-lig:2026-04-19:galatasaray-vs-fenerbahce',
+          'league_id': 'super-lig',
+          'league_name': 'Süper Lig',
+          'home_team': 'Galatasaray',
+          'away_team': 'Fenerbahçe',
+          'kickoff_utc': '2026-04-19T16:00:00+00:00',
+          'market': '1X2',
+          'selection': 'MS 1',
+          'selection_code': '1',
+          'odds': 1.85,
+          'model_prob': 0.582,
+          'edge_ev': 0.0767,
+          'mbs': 1,
+          'odds_source': 'Iddaa-TR',
+          'leg_status': 'PENDING',
+        });
+        expect(legIddaa.normalizedLeagueId, 'super_lig');
+        expect(legIddaa.formattedOdds, 'Oran: 1.85');
+        expect(legIddaa.formattedModelProb, 'Saf Model: %58.2');
+        expect(legIddaa.formattedEv, 'EV: +%7.7');
+        expect(legIddaa.mbsLabel, 'MBS 1');
+        expect(legIddaa.oddsSourceLabelTr, 'Resmi İddaa');
+
+        final legFallback = CouponLegModel.fromJson(const <String, dynamic>{
+          'match_key': 'la-liga:2026-04-19:real-vs-barca',
+          'league_id': 'la-liga',
+          'league_name': 'La Liga',
+          'home_team': 'Real Madrid',
+          'away_team': 'Barcelona',
+          'kickoff_utc': '2026-04-19T19:00:00+00:00',
+          'market': 'OU25',
+          'selection': '2.5 Üst',
+          'selection_code': 'O2.5',
+          'odds': 1.65,
+          'model_prob': 0.587,
+          'edge_ev': -0.0314,
+          'mbs': 2,
+          'odds_source': 'TheOddsAPI-Fallback',
+          'leg_status': 'LOST',
+          'actual_result': '1-0',
+        });
+        expect(legFallback.formattedEv, 'EV: -%3.1');
+        expect(legFallback.oddsSourceLabelTr, 'Avrupa Yedeği');
+        expect(legFallback.statusLabelTr, 'Kaybetti');
+
+        expect(
+          CouponModel.resolveOddsSourceLabel(
+            'Iddaa-TR',
+            <CouponLegModel>[legIddaa, legFallback],
+          ),
+          'Karma Kaynak',
+        );
+
+        // 3. couponsUrl, resolveCouponsUri ve fetchCoupons HTTP akışı
+        expect(
+          BulletinApiService.couponsUrl,
+          'https://naziffarm4.github.io/futbol-skor-analiz/coupons.json',
+        );
+        final mockCouponsClient = MockClient((request) async {
+          expect(request.url.path, '/futbol-skor-analiz/coupons.json');
+          expect(request.url.queryParameters['_ts'], isNotEmpty);
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode(<String, dynamic>{
+                'schema_version': 1,
+                'model_version': 'dc-v4.1',
+                'bankroll': <String, dynamic>{
+                  'initial_bankroll': 1000.0,
+                  'unit_stake': 100.0,
+                  'current_bankroll': 1442.0,
+                  'net_profit': 442.0,
+                  'total_staked': 200.0,
+                  'total_returned': 642.0,
+                  'roi_pct': 221.0,
+                  'won_coupons_count': 1,
+                  'lost_coupons_count': 1,
+                  'settled_coupons_count': 2,
+                  'pending_coupons_count': 3,
+                  'win_rate': 0.5,
+                },
+                'active_coupons': const <dynamic>[],
+                'settled_coupons': const <dynamic>[],
+              }),
+            ),
+            200,
+            headers: const {'content-type': 'application/json; charset=utf-8'},
+          );
+        });
+        final couponsSvc = BulletinApiService(client: mockCouponsClient);
+        final fetchedCoupons = await couponsSvc.fetchCoupons();
+        expect(fetchedCoupons.bankroll.formattedCurrentBankroll, '1.442 Puan');
+        expect(fetchedCoupons.bankroll.formattedNetProfit, '+442 Puan');
+        expect(fetchedCoupons.bankroll.formattedRoi, '+%221.0');
+        expect(fetchedCoupons.bankroll.formattedWinRate, '%50.0');
+      },
+    );
+
+    testWidgets(
+      'Test 25: GÖREV-18 360x800 ekranda AppBar Kuponlar+Karne, CouponsScreen aktif/sonuçlanmış kuponlar ve Sanal Kasa sıfır taşmayla çizilir',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final payload = jsonDecode(realBulletinRaw) as Map<String, dynamic>;
+        const bankrollMap = <String, dynamic>{
+          'initial_bankroll': 1000.0,
+          'unit_stake': 100.0,
+          'current_bankroll': 1342.0,
+          'net_profit': 342.0,
+          'total_staked': 200.0,
+          'total_returned': 542.0,
+          'roi_pct': 171.0,
+          'won_coupons_count': 1,
+          'lost_coupons_count': 1,
+          'settled_coupons_count': 2,
+          'pending_coupons_count': 3,
+          'win_rate': 0.5,
+          'disclaimer':
+              'Sanal Simülasyon (Paper-Trading) — Gerçek para içermez; modelin Türkiye İddaa kurallarıyla canlı sınama karnesidir.',
+        };
+        payload['track_record'] = <String, dynamic>{
+          'schema_version': 1,
+          'model_version': 'dc-v4.1',
+          'pending_count': 36,
+          'settled_count': 5,
+          'coupon_bankroll': bankrollMap,
+        };
+        payload['coupons'] = <String, dynamic>{
+          'schema_version': 1,
+          'generated_at': '2026-04-17T07:00:00+00:00',
+          'model_version': 'dc-v4.1',
+          'disclaimer':
+              'Sanal Simülasyon (Paper-Trading) — Gerçek para içermez; modelin Türkiye İddaa kurallarıyla canlı sınama karnesidir.',
+          'bankroll': bankrollMap,
+          'active_coupons': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'coupon_id': '2026-W16:model_3fold',
+              'coupon_type': 'model_3fold',
+              'title': 'Banko / Dengeli Model Kuponu',
+              'round_key': '2026-W16',
+              'model_version': 'dc-v4.1',
+              'frozen_at': '2026-04-17T07:00:00+00:00',
+              'earliest_kickoff_utc': '2026-04-18T13:30:00+00:00',
+              'status': 'PENDING',
+              'mbs_required': 2,
+              'legs_count': 3,
+              'mbs_satisfied': true,
+              'odds_source': 'Iddaa-TR',
+              'stake': 100.0,
+              'total_odds': 5.42,
+              'combined_model_prob': 0.214,
+              'combined_ev': 0.1599,
+              'potential_return': 542.0,
+              'net_profit': 0.0,
+              'settled_at': null,
+              'selections': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'match_key': 'super-lig:2026-04-19:galatasaray-vs-fenerbahce',
+                  'league_id': 'super-lig',
+                  'league_name': 'Süper Lig',
+                  'home_team': 'Galatasaray',
+                  'away_team': 'Fenerbahçe',
+                  'kickoff_utc': '2026-04-19T16:00:00+00:00',
+                  'market': '1X2',
+                  'selection': 'MS 1',
+                  'selection_code': '1',
+                  'odds': 1.85,
+                  'model_prob': 0.582,
+                  'edge_ev': 0.0767,
+                  'mbs': 1,
+                  'odds_source': 'Iddaa-TR',
+                  'leg_status': 'PENDING',
+                  'actual_result': null,
+                },
+                <String, dynamic>{
+                  'match_key': 'premier-league:2026-04-19:arsenal-vs-liverpool',
+                  'league_id': 'premier-league',
+                  'league_name': 'Premier League',
+                  'home_team': 'Arsenal',
+                  'away_team': 'Liverpool',
+                  'kickoff_utc': '2026-04-19T15:30:00+00:00',
+                  'market': 'OU25',
+                  'selection': '2.5 Üst',
+                  'selection_code': 'O2.5',
+                  'odds': 1.72,
+                  'model_prob': 0.610,
+                  'edge_ev': 0.0492,
+                  'mbs': 2,
+                  'odds_source': 'Iddaa-TR',
+                  'leg_status': 'PENDING',
+                  'actual_result': null,
+                },
+              ],
+            },
+            <String, dynamic>{
+              'coupon_id': '2026-W16:htft_surprise',
+              'coupon_type': 'htft_surprise',
+              'title': 'İY/MS Sürpriz Kuponu',
+              'round_key': '2026-W16',
+              'model_version': 'dc-v4.1',
+              'frozen_at': '2026-04-17T07:00:00+00:00',
+              'status': 'PENDING',
+              'mbs_required': 2,
+              'legs_count': 2,
+              'mbs_satisfied': true,
+              'odds_source': 'TheOddsAPI-Fallback',
+              'stake': 100.0,
+              'total_odds': 14.80,
+              'combined_model_prob': 0.078,
+              'combined_ev': 0.1544,
+              'potential_return': 1480.0,
+              'selections': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'match_key': 'ligue-1:2026-04-19:psg-vs-marseille',
+                  'league_id': 'ligue-1',
+                  'league_name': 'Ligue 1',
+                  'home_team': 'Paris Saint-Germain',
+                  'away_team': 'Marsilya',
+                  'kickoff_utc': '2026-04-19T18:45:00+00:00',
+                  'market': 'HTFT',
+                  'selection': 'İY/MS X/1',
+                  'selection_code': 'X/1',
+                  'odds': 4.10,
+                  'model_prob': 0.236,
+                  'edge_ev': -0.0314,
+                  'mbs': 2,
+                  'odds_source': 'TheOddsAPI-Fallback',
+                  'leg_status': 'PENDING',
+                },
+              ],
+            },
+          ],
+          'settled_coupons': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'coupon_id': '2026-W15:model_3fold',
+              'coupon_type': 'model_3fold',
+              'title': 'Banko / Dengeli Model Kuponu',
+              'round_key': '2026-W15',
+              'frozen_at': '2026-04-10T07:00:00+00:00',
+              'settled_at': '2026-04-12T22:00:00+00:00',
+              'status': 'WON',
+              'mbs_required': 2,
+              'legs_count': 2,
+              'mbs_satisfied': true,
+              'odds_source': 'Iddaa-TR',
+              'stake': 100.0,
+              'total_odds': 5.42,
+              'combined_model_prob': 0.220,
+              'combined_ev': 0.1924,
+              'potential_return': 542.0,
+              'net_profit': 442.0,
+              'selections': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'match_key': 'super-lig:2026-04-12:besiktas-vs-trabzonspor',
+                  'league_id': 'super-lig',
+                  'league_name': 'Süper Lig',
+                  'home_team': 'Beşiktaş',
+                  'away_team': 'Trabzonspor',
+                  'kickoff_utc': '2026-04-12T16:00:00+00:00',
+                  'market': '1X2',
+                  'selection': 'MS 1',
+                  'selection_code': '1',
+                  'odds': 2.10,
+                  'model_prob': 0.510,
+                  'edge_ev': 0.071,
+                  'mbs': 2,
+                  'odds_source': 'Iddaa-TR',
+                  'leg_status': 'WON',
+                  'actual_result': '2-1',
+                },
+              ],
+            },
+            <String, dynamic>{
+              'coupon_id': '2026-W15:value_ev',
+              'coupon_type': 'value_ev',
+              'title': 'Değer (Pozitif EV) Kuponu',
+              'round_key': '2026-W15',
+              'frozen_at': '2026-04-10T07:00:00+00:00',
+              'settled_at': '2026-04-12T22:00:00+00:00',
+              'status': 'LOST',
+              'mbs_required': 1,
+              'legs_count': 1,
+              'mbs_satisfied': true,
+              'odds_source': 'Mixed',
+              'stake': 100.0,
+              'total_odds': 2.45,
+              'combined_model_prob': 0.440,
+              'combined_ev': 0.078,
+              'potential_return': 245.0,
+              'net_profit': -100.0,
+              'selections': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'match_key': 'la-liga:2026-04-12:sevilla-vs-betis',
+                  'league_id': 'la-liga',
+                  'league_name': 'La Liga',
+                  'home_team': 'Sevilla',
+                  'away_team': 'Real Betis',
+                  'kickoff_utc': '2026-04-12T19:00:00+00:00',
+                  'market': 'BTTS',
+                  'selection': 'KG Var',
+                  'selection_code': 'BTTS_YES',
+                  'odds': 2.45,
+                  'model_prob': 0.440,
+                  'edge_ev': 0.078,
+                  'mbs': 1,
+                  'odds_source': 'Iddaa-TR',
+                  'leg_status': 'LOST',
+                  'actual_result': '1-0',
+                },
+              ],
+            },
+          ],
+        };
+
+        final service = _createSuccessService(utf8.encode(jsonEncode(payload)));
+        await tester.pumpWidget(FutbolBulteniApp(service: service));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // 1. HomeScreen AppBar'da hem Kuponlar hem Karne 360x800'de sıfır taşmayla görünür
+        final couponsBtn = find.byKey(const ValueKey('open_coupons_button'));
+        final trackBtn = find.byKey(const ValueKey('open_track_record_button'));
+        expect(couponsBtn, findsOneWidget);
+        expect(trackBtn, findsOneWidget);
+        expect(find.text('Kuponlar'), findsOneWidget);
+        expect(find.text('Karne'), findsOneWidget);
+
+        // 2. Kuponlar ekranını aç ve tüm bileşenleri doğrula
+        await tester.tap(couponsBtn);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(find.byType(CouponsScreen), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('coupons_disclaimer_banner')),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('Sanal Simülasyon (Paper-Trading)'),
+          findsOneWidget,
+        );
+        expect(find.text('1.000 Puan'), findsOneWidget);
+        expect(find.text('1.342 Puan'), findsOneWidget);
+        expect(find.text('+342 Puan'), findsOneWidget);
+        expect(find.text('+%171.0'), findsOneWidget);
+
+        // Aktif dondurulmuş kuponlar, MBS rozeti, kaynak rozetleri ve bacak detayları
+        expect(find.text('Banko / Dengeli Model Kuponu'), findsWidgets);
+        expect(find.text('İY/MS Sürpriz Kuponu'), findsOneWidget);
+        expect(find.text('MBS 2 ✓'), findsWidgets);
+        expect(find.text('Resmi İddaa'), findsWidgets);
+        expect(find.text('Avrupa Yedeği'), findsOneWidget);
+        expect(find.text('Karma Kaynak'), findsOneWidget);
+        expect(find.textContaining('Maç öncesi donduruldu'), findsWidgets);
+        expect(find.text('MS 1'), findsWidgets);
+        expect(find.text('Oran: 1.85'), findsOneWidget);
+        expect(find.text('Saf Model: %58.2'), findsOneWidget);
+        expect(find.text('EV: +%7.7'), findsOneWidget);
+        expect(find.text('EV: -%3.1'), findsOneWidget);
+        expect(find.text('MBS 1'), findsWidgets);
+        expect(find.text('5.42'), findsWidgets);
+        expect(find.text('100 Puan'), findsWidgets);
+        expect(find.text('542 Puan'), findsWidgets);
+
+        // Aşağı kaydırarak geçmiş sonuçlanmış kuponları (KAZANDI / KAYBETTİ) sıfır taşmayla doğrula
+        final couponsScroll = find.byKey(const ValueKey('coupons_scroll'));
+        await tester.drag(couponsScroll, const Offset(0, -750));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(find.text('KAZANDI'), findsOneWidget);
+        expect(find.text('+442 Puan'), findsOneWidget);
+        expect(find.text('KAYBETTİ'), findsOneWidget);
+        expect(find.text('-100 Puan'), findsOneWidget);
+        expect(find.text('Kazandı'), findsOneWidget);
+        expect(find.text('Sonuç: 2-1'), findsOneWidget);
+        expect(find.text('Kaybetti'), findsOneWidget);
+        expect(find.text('Sonuç: 1-0'), findsOneWidget);
+
+        // Yukarı kaydırıp Canlı Performans Karnesine geçişi ve Sanal Kasa kartını doğrula
+        await tester.drag(couponsScroll, const Offset(0, 750));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        await tester.tap(
+          find.byKey(const ValueKey('coupons_open_track_record_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(find.byType(TrackRecordScreen), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('track_record_coupon_bankroll_card')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Sanal İddaa Kasası & Kupon Karnesi'),
+          findsOneWidget,
+        );
+        expect(find.text('1.342 Puan'), findsOneWidget);
+        expect(find.text('+%171.0'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Test 26: GÖREV-18 360x800 ekranda boş kupon durumları ve Bekleniyor %ROI kartı sıfır taşmayla çizilir',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: const CouponsScreen(
+              coupons: CouponsPayloadModel.empty(),
+              isOfflineCache: true,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(find.text('Çevrimdışı Önbellek'), findsOneWidget);
+        expect(find.text('Bekleniyor'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('active_coupons_empty_card')),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            'Bu hafta için henüz dondurulmuş aktif sanal kupon bulunmuyor.',
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('settled_coupons_empty_card')),
+          findsOneWidget,
+        );
+        expect(
+          find.text(
+            'Tüm bacakları tamamlanan kuponlar otomatik olarak burada sonuçlandırılır.',
+          ),
           findsOneWidget,
         );
       },

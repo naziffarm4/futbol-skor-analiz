@@ -57,6 +57,7 @@ class ESPNFixtureRecord:
     away_cards: float | None = None
     home_win_prob: float | None = None
     away_win_prob: float | None = None
+    event_id: str | None = None
 
 
 @dataclass(slots=True)
@@ -264,12 +265,35 @@ def parse_espn_scoreboard_json(payload: dict[str, Any]) -> list[ESPNFixtureRecor
             ls = comp_side.get("linescores")
             if isinstance(ls, list) and ls and isinstance(ls[0], dict):
                 val = ls[0].get("value")
-                if val is not None:
+                if val is None:
+                    val = ls[0].get("displayValue")
+                if val is not None and str(val).strip() != "":
                     try:
-                        return int(float(val))
+                        return int(float(str(val).strip()))
                     except (TypeError, ValueError):
                         pass
             return None
+
+        def _is_first_half_detail(det_item: dict[str, Any]) -> bool:
+            period_obj = det_item.get("period")
+            if isinstance(period_obj, dict) and period_obj.get("number") is not None:
+                try:
+                    return int(period_obj["number"]) == 1
+                except (TypeError, ValueError):
+                    pass
+            clock_obj = det_item.get("clock")
+            if isinstance(clock_obj, dict):
+                clock_txt = str(clock_obj.get("displayValue") or "").strip()
+                m_min = _MINUTE_RE.match(clock_txt)
+                if m_min:
+                    return int(m_min.group(1)) <= 45
+                raw_val = clock_obj.get("value")
+                if raw_val is not None:
+                    try:
+                        return float(raw_val) <= 2700.0
+                    except (TypeError, ValueError):
+                        pass
+            return False
 
         h_score = _parse_score(home_c)
         a_score = _parse_score(away_c)
@@ -278,6 +302,12 @@ def parse_espn_scoreboard_json(payload: dict[str, Any]) -> list[ESPNFixtureRecor
 
         ht_h = _parse_linescore_ht(home_c)
         ht_a = _parse_linescore_ht(away_c)
+        if norm_status == "FINISHED":
+            if h_score == 0 and ht_h is None:
+                ht_h = 0
+            if a_score == 0 and ht_a is None:
+                ht_a = 0
+
         home_tid = str(home_team_obj.get("id") or "")
         away_tid = str(away_team_obj.get("id") or "")
         h_cards = 0.0
@@ -293,12 +323,13 @@ def parse_espn_scoreboard_json(payload: dict[str, Any]) -> list[ESPNFixtureRecor
                     continue
                 has_details = True
                 det_team_id = str((det.get("team") or {}).get("id") or "")
-                is_goal = bool(det.get("scoringPlay")) or "goal" in str((det.get("type") or {}).get("text") or "").lower()
-                is_card = bool(det.get("yellowCard") or det.get("redCard")) or "card" in str((det.get("type") or {}).get("text") or "").lower()
-                clock_txt = str((det.get("clock") or {}).get("displayValue") or "")
-                m_min = _MINUTE_RE.match(clock_txt.strip())
-                minute_val = int(m_min.group(1)) if m_min else 99
-                if is_goal and minute_val <= 45:
+                is_goal = bool(det.get("scoringPlay")) or "goal" in str(
+                    (det.get("type") or {}).get("text") or ""
+                ).lower()
+                is_card = bool(det.get("yellowCard") or det.get("redCard")) or "card" in str(
+                    (det.get("type") or {}).get("text") or ""
+                ).lower()
+                if is_goal and _is_first_half_detail(det):
                     if det_team_id == home_tid:
                         ht_h_calc += 1
                     elif det_team_id == away_tid:
@@ -308,12 +339,14 @@ def parse_espn_scoreboard_json(payload: dict[str, Any]) -> list[ESPNFixtureRecor
                         h_cards += 1.0
                     elif det_team_id == away_tid:
                         a_cards += 1.0
-            if ht_h is None and h_score is not None:
-                ht_h = min(ht_h_calc, h_score)
-            if ht_a is None and a_score is not None:
-                ht_a = min(ht_a_calc, a_score)
+            if has_details:
+                if ht_h is None and h_score is not None:
+                    ht_h = min(ht_h_calc, h_score)
+                if ht_a is None and a_score is not None:
+                    ht_a = min(ht_a_calc, a_score)
 
         hw_prob, aw_prob = _extract_moneyline_probs(comp)
+        ev_id = str(ev.get("id") or "").strip() or None
 
         records.append(
             ESPNFixtureRecord(
@@ -335,9 +368,41 @@ def parse_espn_scoreboard_json(payload: dict[str, Any]) -> list[ESPNFixtureRecor
                 away_cards=a_cards if has_details else None,
                 home_win_prob=hw_prob,
                 away_win_prob=aw_prob,
+                event_id=ev_id,
             )
         )
     return records
+
+
+def parse_espn_summary_ht_scores(payload: dict[str, Any]) -> tuple[int | None, int | None]:
+    """ESPN summary yanıtındaki header.competitions[0].competitors linescores alanından İY skorunu okur."""
+    header = payload.get("header")
+    if not isinstance(header, dict):
+        return None, None
+    comps = header.get("competitions")
+    if not isinstance(comps, list) or not comps or not isinstance(comps[0], dict):
+        return None, None
+    ht_h: int | None = None
+    ht_a: int | None = None
+    for comp_side in comps[0].get("competitors") or []:
+        if not isinstance(comp_side, dict):
+            continue
+        ls = comp_side.get("linescores")
+        side_ht: int | None = None
+        if isinstance(ls, list) and ls and isinstance(ls[0], dict):
+            raw_v = ls[0].get("value")
+            if raw_v is None:
+                raw_v = ls[0].get("displayValue")
+            if raw_v is not None and str(raw_v).strip() != "":
+                try:
+                    side_ht = int(float(str(raw_v).strip()))
+                except (TypeError, ValueError):
+                    side_ht = None
+        if comp_side.get("homeAway") == "home":
+            ht_h = side_ht
+        elif comp_side.get("homeAway") == "away":
+            ht_a = side_ht
+    return ht_h, ht_a
 
 
 class ESPNAdapter:
@@ -371,6 +436,70 @@ class ESPNAdapter:
     def __exit__(self, *_: object) -> None:
         self.close()
 
+    def enrich_missing_ht_scores(
+        self,
+        league_id: LeagueId,
+        fixtures: list[ESPNFixtureRecord],
+        *,
+        max_events: int = 8,
+    ) -> list[ESPNFixtureRecord]:
+        """Scoreboard'da İY skoru eksik kalan bitmiş maçlar için en fazla max_events adet summary sorgular."""
+        slug = ESPN_LEAGUE_SLUGS[league_id]
+        summary_url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/summary"
+        fetched = 0
+        updated: list[ESPNFixtureRecord] = []
+        for fx in fixtures:
+            if (
+                fx.status == "FINISHED"
+                and fx.home_score is not None
+                and fx.away_score is not None
+                and (fx.ht_home_score is None or fx.ht_away_score is None)
+                and fx.event_id
+                and fetched < max_events
+            ):
+                fetched += 1
+                try:
+                    resp = self._client.get(
+                        summary_url,
+                        params={"event": fx.event_id},
+                        headers={"Accept": "application/json"},
+                    )
+                    if resp.status_code == 200:
+                        sh, sa = parse_espn_summary_ht_scores(resp.json())
+                        cand_h = fx.ht_home_score if fx.ht_home_score is not None else sh
+                        cand_a = fx.ht_away_score if fx.ht_away_score is not None else sa
+                        if (
+                            cand_h is not None
+                            and cand_a is not None
+                            and 0 <= cand_h <= fx.home_score
+                            and 0 <= cand_a <= fx.away_score
+                        ):
+                            fx = ESPNFixtureRecord(
+                                home_team=fx.home_team,
+                                away_team=fx.away_team,
+                                match_date=fx.match_date,
+                                status=fx.status,
+                                home_score=fx.home_score,
+                                away_score=fx.away_score,
+                                ht_home_score=cand_h,
+                                ht_away_score=cand_a,
+                                home_shots=fx.home_shots,
+                                away_shots=fx.away_shots,
+                                home_sot=fx.home_sot,
+                                away_sot=fx.away_sot,
+                                home_corners=fx.home_corners,
+                                away_corners=fx.away_corners,
+                                home_cards=fx.home_cards,
+                                away_cards=fx.away_cards,
+                                home_win_prob=fx.home_win_prob,
+                                away_win_prob=fx.away_win_prob,
+                                event_id=fx.event_id,
+                            )
+                except Exception as exc:
+                    logger.debug("ESPN summary İY sorgusu başarısız (%s): %s", fx.event_id, exc)
+            updated.append(fx)
+        return updated
+
     def fetch_league(self, league_id: LeagueId) -> tuple[ESPNLeagueData, dict[str, Any]]:
         slug = ESPN_LEAGUE_SLUGS[league_id]
         scoreboard_url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/scoreboard"
@@ -387,7 +516,10 @@ class ESPNAdapter:
             http_status = sb_resp.status_code
             if sb_resp.status_code == 200:
                 sb_payload = sb_resp.json()
-                data.fixtures = parse_espn_scoreboard_json(sb_payload)
+                data.fixtures = self.enrich_missing_ht_scores(
+                    league_id,
+                    parse_espn_scoreboard_json(sb_payload),
+                )
                 data.calendar_dates = parse_espn_calendar_dates(sb_payload)
             else:
                 errors.append(f"scoreboard HTTP {sb_resp.status_code}")

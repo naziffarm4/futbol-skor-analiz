@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 
 import '../config/constants.dart';
+import '../models/coupon_model.dart';
 import '../models/league_model.dart';
 import '../models/match_model.dart';
 import '../models/track_record_model.dart';
@@ -37,6 +38,7 @@ class BulletinData {
   final Map<String, LeagueModel> leaguesById;
   final Map<String, List<MatchModel>> matchesByLeague;
   final TrackRecordModel trackRecord;
+  final CouponsPayloadModel coupons;
   final bool isOfflineCache;
 
   const BulletinData({
@@ -55,6 +57,7 @@ class BulletinData {
     this.leaguesById = const <String, LeagueModel>{},
     required this.matchesByLeague,
     this.trackRecord = const TrackRecordModel.empty(),
+    this.coupons = const CouponsPayloadModel.empty(),
     this.isOfflineCache = false,
   });
 
@@ -241,10 +244,29 @@ class BulletinData {
 
     final rootPlayedRaw = json['total_played_matches'];
     final rootPlayed = _parseNonNegativeInt(rootPlayedRaw);
+    final rawCoupons = json['coupons'];
     final rawTrackRecord = json['track_record'];
-    final parsedTrackRecord = rawTrackRecord is Map
-        ? TrackRecordModel.fromJson(Map<String, dynamic>.from(rawTrackRecord))
+    Map<String, dynamic>? trackMap = rawTrackRecord is Map
+        ? Map<String, dynamic>.from(rawTrackRecord)
+        : null;
+    if (rawCoupons is Map && rawCoupons['bankroll'] is Map) {
+      if (trackMap == null) {
+        trackMap = <String, dynamic>{'coupon_bankroll': rawCoupons['bankroll']};
+      } else if (trackMap['coupon_bankroll'] == null) {
+        trackMap['coupon_bankroll'] = rawCoupons['bankroll'];
+      }
+    }
+    final parsedTrackRecord = trackMap != null
+        ? TrackRecordModel.fromJson(trackMap)
         : const TrackRecordModel.empty();
+    final parsedCoupons = rawCoupons is Map
+        ? CouponsPayloadModel.fromJson(
+            Map<String, dynamic>.from(rawCoupons),
+            fallbackBankroll: parsedTrackRecord.couponBankroll,
+          )
+        : CouponsPayloadModel.empty(
+            bankroll: parsedTrackRecord.couponBankroll,
+          );
 
     return BulletinData(
       generatedAt: parseGeneratedAt(json['generated_at']),
@@ -266,13 +288,17 @@ class BulletinData {
       leaguesById: parsedLeaguesById,
       matchesByLeague: grouped,
       trackRecord: parsedTrackRecord,
+      coupons: parsedCoupons,
       isOfflineCache: isOfflineCache,
     );
   }
 }
 
 class BulletinApiService {
+  static const String couponsUrl =
+      'https://naziffarm4.github.io/futbol-skor-analiz/coupons.json';
   static const String _bulletinEndpoint = '/api/v1/bulletin';
+  static const String _couponsEndpoint = '/api/v1/coupons';
   static const String _usbReverseFallbackUrl =
       'http://127.0.0.1:7860/api/v1/bulletin';
   static const MethodChannel _storageChannel =
@@ -486,5 +512,86 @@ class BulletinApiService {
 
     await _writeCacheAtomically(bodyText);
     return parsed;
+  }
+
+  Uri resolveCouponsUri([String? raw, int? cacheBusterMs]) {
+    final candidate = (raw ?? _apiUrl).trim();
+    final effective = candidate.isEmpty ? couponsUrl : candidate;
+    final parsed = Uri.tryParse(effective);
+    final scheme = parsed?.scheme.toLowerCase() ?? '';
+    if (parsed == null ||
+        !parsed.hasScheme ||
+        (scheme != 'http' && scheme != 'https') ||
+        parsed.host.isEmpty) {
+      throw BulletinApiException('Geçersiz kupon API adresi: $effective');
+    }
+
+    final cleanPath = parsed.path.replaceAll(RegExp(r'/+$'), '');
+    final lowerPath = cleanPath.toLowerCase();
+    final isStaticJson = lowerPath.endsWith('.json');
+    final String targetPath;
+    if (lowerPath.endsWith('/bulletin.json')) {
+      targetPath =
+          '${cleanPath.substring(0, cleanPath.length - '/bulletin.json'.length)}/coupons.json';
+    } else if (isStaticJson || cleanPath.endsWith(_couponsEndpoint)) {
+      targetPath = cleanPath;
+    } else if (cleanPath.endsWith(_bulletinEndpoint)) {
+      targetPath =
+          '${cleanPath.substring(0, cleanPath.length - _bulletinEndpoint.length)}$_couponsEndpoint';
+    } else {
+      targetPath = '$cleanPath$_couponsEndpoint';
+    }
+
+    if (isStaticJson || cacheBusterMs != null) {
+      final ts =
+          (cacheBusterMs ?? DateTime.now().millisecondsSinceEpoch).toString();
+      return parsed.replace(
+        path: targetPath,
+        queryParameters: <String, String>{
+          ...parsed.queryParameters,
+          '_ts': ts,
+        },
+      );
+    }
+
+    return parsed.replace(path: targetPath);
+  }
+
+  Future<CouponsPayloadModel> fetchCoupons() async {
+    final uri = resolveCouponsUri(
+      null,
+      DateTime.now().millisecondsSinceEpoch,
+    );
+    http.Response response;
+    try {
+      response = await _client
+          .get(uri, headers: _requestHeaders)
+          .timeout(timeout);
+    } catch (error) {
+      if (error is BulletinApiException) rethrow;
+      throw BulletinApiException('Kupon verisine ulaşılamadı: $error');
+    }
+
+    if (response.statusCode != 200) {
+      throw BulletinApiException(
+        'Kupon sunucu hatası (HTTP ${response.statusCode})',
+        statusCode: response.statusCode,
+      );
+    }
+
+    final dynamic decodedJson;
+    try {
+      decodedJson = jsonDecode(utf8.decode(response.bodyBytes));
+    } catch (error) {
+      throw BulletinApiException('Kupon JSON verisi çözümlenemedi: $error');
+    }
+
+    if (decodedJson is! Map) {
+      throw const BulletinApiException(
+        'Kupon yanıtı geçerli bir JSON nesnesi değil.',
+      );
+    }
+
+    return CouponsPayloadModel.fromJson(Map<String, dynamic>.from(decodedJson));
   }
 }

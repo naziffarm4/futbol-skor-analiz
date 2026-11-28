@@ -21,9 +21,11 @@ from engine.backtest.metrics import (
 )
 from engine.calibration import resolve_calibration_state
 from engine.config import DEFAULT_SEASON, LEAGUES
+from engine.coupons import summarize_coupon_bankroll
 from engine.ledger import (
     CURRENT_MODEL_VERSION,
     DEFAULT_PARAMS_SNAPSHOT,
+    _write_jsonl_atomic,
     canonical_match_key,
     canonical_team_slug,
     load_ledger_records,
@@ -149,6 +151,49 @@ def _normalize_finished_matches(
     return items
 
 
+def _compute_ht_ft_eval(
+    hth: int | None,
+    hta: int | None,
+    hs: int,
+    as_: int,
+    actual_1x2: str,
+    rec: Mapping[str, Any],
+) -> tuple[int | None, int | None, str | None, bool | None, bool | None, float | None]:
+    if hth is not None and hta is not None and 0 <= hth <= hs and 0 <= hta <= as_:
+        actual_ht_ft = f"{_outcome_code(hth, hta)}/{actual_1x2}"
+        raw_ht_ft = rec.get("all_ht_ft_json") or rec.get("top_ht_ft_json") or []
+        valid_ht_ft = [
+            item for item in raw_ht_ft if isinstance(item, Mapping) and item.get("code")
+        ]
+        sorted_ht_ft = sorted(valid_ht_ft, key=lambda x: -float(x.get("prob", 0.0)))
+        top1_code = (
+            str(sorted_ht_ft[0]["code"])
+            if sorted_ht_ft
+            else str(rec.get("ht_ft_prediction") or rec.get("predicted_ht_ft") or "X/X")
+        )
+        top3_codes = (
+            [str(x["code"]) for x in sorted_ht_ft[:3]] if sorted_ht_ft else [top1_code]
+        )
+        hit_ht_ft_top1 = actual_ht_ft == top1_code
+        hit_ht_ft_top3 = actual_ht_ft in top3_codes
+        if valid_ht_ft:
+            actual_ht_ft_prob = next(
+                (
+                    float(x["prob"])
+                    for x in valid_ht_ft
+                    if str(x.get("code")) == actual_ht_ft
+                ),
+                1e-6,
+            )
+            log_loss_ht_ft: float | None = round(
+                -math.log(max(1e-6, min(1.0, actual_ht_ft_prob))), 6
+            )
+        else:
+            log_loss_ht_ft = None
+        return hth, hta, actual_ht_ft, hit_ht_ft_top1, hit_ht_ft_top3, log_loss_ht_ft
+    return None, None, None, None, None, None
+
+
 def settle_finished_matches(
     ledger_records: Sequence[Mapping[str, Any]],
     finished_matches: Sequence[Any],
@@ -181,6 +226,73 @@ def settle_finished_matches(
     for fx in normalized_finished:
         by_pair.setdefault((fx.league_id, fx.season, fx.canon_home, fx.canon_away), []).append(fx)
 
+    ledger_by_pair: dict[tuple[str, str], Mapping[str, Any]] = {
+        (
+            str(r.get("match_key", "")).strip(),
+            str(r.get("model_version") or CURRENT_MODEL_VERSION).strip(),
+        ): r
+        for r in ledger_records
+        if str(r.get("match_key", "")).strip()
+    }
+
+    def _find_matching_fixture(rec_map: Mapping[str, Any], m_key_str: str) -> _FinishedFixture | None:
+        try:
+            f_dt = parse_utc_datetime(rec_map["frozen_at"])
+            k_dt = parse_utc_datetime(rec_map["kickoff_utc"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        if f_dt >= k_dt:
+            return None
+        fx = by_exact_key.get(m_key_str)
+        if fx is not None and f_dt >= fx.kickoff_dt:
+            fx = None
+        if fx is None:
+            lg_id = str(rec_map.get("league_id", "")).strip().lower()
+            seas = str(rec_map.get("season", "")).strip()
+            c_home = str(rec_map.get("canon_home") or canonical_team_slug(str(rec_map.get("home_team", ""))))
+            c_away = str(rec_map.get("canon_away") or canonical_team_slug(str(rec_map.get("away_team", ""))))
+            cands = [
+                cand
+                for cand in by_pair.get((lg_id, seas, c_home, c_away), ())
+                if abs((cand.kickoff_dt.date() - k_dt.date()).days) <= _MAX_FALLBACK_DATE_SHIFT_DAYS
+                and f_dt < cand.kickoff_dt
+            ]
+            if cands:
+                fx = min(cands, key=lambda c: abs((c.kickoff_dt - k_dt).total_seconds()))
+        return fx
+
+    ht_backfilled = False
+    for exist_rec in existing_settled:
+        if exist_rec.get("actual_ht_ft") is not None:
+            continue
+        em_key = str(exist_rec.get("match_key", "")).strip()
+        em_ver = str(exist_rec.get("model_version") or CURRENT_MODEL_VERSION).strip()
+        if not em_key:
+            continue
+        source_rec = ledger_by_pair.get((em_key, em_ver), exist_rec)
+        fx_ht = _find_matching_fixture(source_rec, em_key)
+        if fx_ht is None or fx_ht.ht_home_score is None or fx_ht.ht_away_score is None:
+            continue
+        try:
+            e_hs = int(exist_rec["home_score"])
+            e_as = int(exist_rec["away_score"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if fx_ht.home_score != e_hs or fx_ht.away_score != e_as:
+            continue
+        e_actual_1x2 = str(exist_rec.get("actual_1x2") or _outcome_code(e_hs, e_as))
+        hth_b, hta_b, act_ht_ft_b, hit_t1_b, hit_t3_b, ll_ht_ft_b = _compute_ht_ft_eval(
+            fx_ht.ht_home_score, fx_ht.ht_away_score, e_hs, e_as, e_actual_1x2, source_rec
+        )
+        if act_ht_ft_b is not None:
+            exist_rec["ht_home_score"] = hth_b
+            exist_rec["ht_away_score"] = hta_b
+            exist_rec["actual_ht_ft"] = act_ht_ft_b
+            exist_rec["hit_ht_ft_top1"] = hit_t1_b
+            exist_rec["hit_ht_ft_top3"] = hit_t3_b
+            exist_rec["log_loss_ht_ft"] = ll_ht_ft_b
+            ht_backfilled = True
+
     newly_settled: list[dict[str, Any]] = []
 
     for rec in ledger_records:
@@ -191,36 +303,10 @@ def settle_finished_matches(
 
         try:
             frozen_dt = parse_utc_datetime(rec["frozen_at"])
-            ledger_kickoff_dt = parse_utc_datetime(rec["kickoff_utc"])
         except (KeyError, TypeError, ValueError):
             continue
 
-        # Prospektif geçerlilik kilidi: Maç başlangıcından sonra alınmış kayıt asla değerlendirilmez.
-        if frozen_dt >= ledger_kickoff_dt:
-            continue
-
-        matched = by_exact_key.get(m_key)
-        if matched is not None and frozen_dt >= matched.kickoff_dt:
-            matched = None
-
-        if matched is None:
-            lg_id = str(rec.get("league_id", "")).strip().lower()
-            seas = str(rec.get("season", "")).strip()
-            c_home = str(rec.get("canon_home") or canonical_team_slug(str(rec.get("home_team", ""))))
-            c_away = str(rec.get("canon_away") or canonical_team_slug(str(rec.get("away_team", ""))))
-            candidates = [
-                cand
-                for cand in by_pair.get((lg_id, seas, c_home, c_away), ())
-                if abs((cand.kickoff_dt.date() - ledger_kickoff_dt.date()).days)
-                <= _MAX_FALLBACK_DATE_SHIFT_DAYS
-                and frozen_dt < cand.kickoff_dt
-            ]
-            if candidates:
-                matched = min(
-                    candidates,
-                    key=lambda c: abs((c.kickoff_dt - ledger_kickoff_dt).total_seconds()),
-                )
-
+        matched = _find_matching_fixture(rec, m_key)
         if matched is None:
             continue
 
@@ -255,46 +341,11 @@ def settle_finished_matches(
         actual_score = f"{hs}-{as_}"
         hit_exact_score = predicted_score == actual_score
 
-        hth = matched.ht_home_score
-        hta = matched.ht_away_score
-        actual_ht_ft: str | None = None
-        hit_ht_ft_top1: bool | None = None
-        hit_ht_ft_top3: bool | None = None
-        log_loss_ht_ft: float | None = None
-
-        if hth is not None and hta is not None and 0 <= hth <= hs and 0 <= hta <= as_:
-            actual_ht_ft = f"{_outcome_code(hth, hta)}/{actual_1x2}"
-            raw_ht_ft = rec.get("all_ht_ft_json") or rec.get("top_ht_ft_json") or []
-            valid_ht_ft = [
-                item
-                for item in raw_ht_ft
-                if isinstance(item, Mapping) and item.get("code")
-            ]
-            sorted_ht_ft = sorted(valid_ht_ft, key=lambda x: -float(x.get("prob", 0.0)))
-            top1_code = (
-                str(sorted_ht_ft[0]["code"])
-                if sorted_ht_ft
-                else str(rec.get("ht_ft_prediction", "X/X"))
+        hth, hta, actual_ht_ft, hit_ht_ft_top1, hit_ht_ft_top3, log_loss_ht_ft = (
+            _compute_ht_ft_eval(
+                matched.ht_home_score, matched.ht_away_score, hs, as_, actual_1x2, rec
             )
-            top3_codes = (
-                [str(x["code"]) for x in sorted_ht_ft[:3]]
-                if sorted_ht_ft
-                else [top1_code]
-            )
-            hit_ht_ft_top1 = actual_ht_ft == top1_code
-            hit_ht_ft_top3 = actual_ht_ft in top3_codes
-            actual_ht_ft_prob = next(
-                (
-                    float(x["prob"])
-                    for x in valid_ht_ft
-                    if str(x.get("code")) == actual_ht_ft
-                ),
-                1e-6,
-            )
-            log_loss_ht_ft = round(-math.log(max(1e-6, min(1.0, actual_ht_ft_prob))), 6)
-        else:
-            hth = None
-            hta = None
+        )
 
         mc = rec.get("market_comparison")
         market_rps_1x2: float | None = None
@@ -369,7 +420,10 @@ def settle_finished_matches(
         newly_settled.append(settled_entry)
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    if newly_settled:
+    all_settled = existing_settled + newly_settled
+    if ht_backfilled:
+        _write_jsonl_atomic(target, all_settled)
+    elif newly_settled:
         with target.open("a", encoding="utf-8") as handle:
             for item in newly_settled:
                 handle.write(json.dumps(item, ensure_ascii=False) + "\n")
@@ -378,7 +432,7 @@ def settle_finished_matches(
     elif not target.exists():
         target.touch()
 
-    return existing_settled + newly_settled
+    return all_settled
 
 
 def _deduplicate_by_match_key(
@@ -542,6 +596,7 @@ def build_track_record(
     model_version: str = CURRENT_MODEL_VERSION,
     now_utc: datetime | None = None,
     calibration: Mapping[str, Any] | None = None,
+    coupon_bankroll: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Dondurulmuş ve sonuçlanmış kayıtlardan mobil uyumlu track_record.json ağacını üretir."""
     now = parse_utc_datetime(now_utc) if now_utc is not None else datetime.now(UTC)
@@ -558,6 +613,11 @@ def build_track_record(
         dict(calibration)
         if calibration is not None
         else resolve_calibration_state(settled).to_dict()
+    )
+    bankroll_dict = (
+        dict(coupon_bankroll)
+        if coupon_bankroll is not None
+        else summarize_coupon_bankroll()
     )
     params_snap = dict(DEFAULT_PARAMS_SNAPSHOT)
     params_snap["calibration_temperature"] = float(cal_dict.get("temperature", 1.0))
@@ -590,6 +650,7 @@ def build_track_record(
         "ht_settled_count": ht_settled_count,
         "params_snapshot": params_snap,
         "calibration": cal_dict,
+        "coupon_bankroll": bankroll_dict,
         "overall_metrics": _summarize_slice(settled),
         "vs_market_metrics": _summarize_vs_market(settled),
         "by_league": by_league,

@@ -7,6 +7,7 @@ import '../models/match_model.dart';
 import '../services/bulletin_api_service.dart';
 import '../widgets/data_transparency_banner.dart';
 import '../widgets/match_card.dart';
+import 'coupons_screen.dart';
 import 'match_detail_screen.dart';
 import 'track_record_screen.dart';
 
@@ -80,11 +81,24 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _openCoupons(BulletinData bulletin) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => CouponsScreen(
+          coupons: bulletin.coupons,
+          trackRecord: bulletin.trackRecord,
+          isOfflineCache: bulletin.isOfflineCache,
+        ),
+      ),
+    );
+  }
+
   void _openTrackRecord(BulletinData bulletin) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
         builder: (_) => TrackRecordScreen(
           trackRecord: bulletin.trackRecord,
+          coupons: bulletin.coupons,
           isOfflineCache: bulletin.isOfflineCache,
         ),
       ),
@@ -100,26 +114,67 @@ class _HomeScreenState extends State<HomeScreen> {
       length: leagues.length,
       child: Scaffold(
         appBar: AppBar(
-          titleSpacing: 12,
+          titleSpacing: 8,
           title: const Text(
             AppConstants.appTitle,
+            maxLines: 1,
             overflow: TextOverflow.ellipsis,
+            style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
           ),
           actions: [
             if (bulletin != null && !_hasError) ...[
               Center(
                 child: Padding(
-                  padding: const EdgeInsets.only(right: 6),
+                  padding: const EdgeInsets.only(right: 3),
+                  child: Material(
+                    color: AppColors.neonGreen.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(9),
+                    child: InkWell(
+                      key: const ValueKey('open_coupons_button'),
+                      borderRadius: BorderRadius.circular(9),
+                      onTap: () => _openCoupons(bulletin),
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 5,
+                          vertical: 4,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.receipt_long_rounded,
+                              size: 11,
+                              color: AppColors.neonGreen,
+                            ),
+                            SizedBox(width: 2),
+                            Text(
+                              'Kuponlar',
+                              style: TextStyle(
+                                color: AppColors.neonGreen,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 3),
                   child: Material(
                     color: AppColors.neonBlue.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(9),
                     child: InkWell(
                       key: const ValueKey('open_track_record_button'),
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(9),
                       onTap: () => _openTrackRecord(bulletin),
                       child: const Padding(
                         padding: EdgeInsets.symmetric(
-                          horizontal: 8,
+                          horizontal: 5,
                           vertical: 4,
                         ),
                         child: Row(
@@ -127,15 +182,15 @@ class _HomeScreenState extends State<HomeScreen> {
                           children: [
                             Icon(
                               Icons.insights_rounded,
-                              size: 14,
+                              size: 11,
                               color: AppColors.neonBlue,
                             ),
-                            SizedBox(width: 4),
+                            SizedBox(width: 2),
                             Text(
                               'Karne',
                               style: TextStyle(
                                 color: AppColors.neonBlue,
-                                fontSize: 11.5,
+                                fontSize: 10,
                                 fontWeight: FontWeight.w700,
                               ),
                             ),
@@ -148,9 +203,8 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               Center(
                 child: Container(
-                  margin: const EdgeInsets.only(right: 2),
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
+                    horizontal: 5,
                     vertical: 4,
                   ),
                   decoration: BoxDecoration(
@@ -158,7 +212,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             ? AppColors.neonOrange
                             : AppColors.neonGreen)
                         .withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(12),
+                    borderRadius: BorderRadius.circular(9),
                   ),
                   child: Text(
                     bulletin.isOfflineCache ? 'Çevrimdışı' : 'Canlı',
@@ -166,7 +220,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       color: bulletin.isOfflineCache
                           ? AppColors.neonOrange
                           : AppColors.neonGreen,
-                      fontSize: 11,
+                      fontSize: 9.5,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -175,18 +229,23 @@ class _HomeScreenState extends State<HomeScreen> {
             ],
             IconButton(
               visualDensity: VisualDensity.compact,
+              style: IconButton.styleFrom(
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                minimumSize: const Size(30, 30),
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+              ),
               tooltip: 'Bülteni Yenile',
               onPressed: _isLoading ? null : _loadBulletin,
               icon: _isLoading
                   ? const SizedBox(
-                      width: 18,
-                      height: 18,
+                      width: 16,
+                      height: 16,
                       child: CircularProgressIndicator(
                         strokeWidth: 2,
                         color: AppColors.neonGreen,
                       ),
                     )
-                  : const Icon(Icons.refresh_rounded),
+                  : const Icon(Icons.refresh_rounded, size: 18),
             ),
           ],
           bottom: TabBar(

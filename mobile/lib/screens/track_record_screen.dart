@@ -2,16 +2,20 @@ import 'package:flutter/material.dart';
 
 import '../config/constants.dart';
 import '../config/theme.dart';
+import '../models/coupon_model.dart';
 import '../models/league_model.dart';
 import '../models/track_record_model.dart';
+import 'coupons_screen.dart';
 
 class TrackRecordScreen extends StatelessWidget {
   final TrackRecordModel trackRecord;
+  final CouponsPayloadModel? coupons;
   final bool isOfflineCache;
 
   const TrackRecordScreen({
     super.key,
     required this.trackRecord,
+    this.coupons,
     this.isOfflineCache = false,
   });
 
@@ -55,6 +59,8 @@ class TrackRecordScreen extends StatelessWidget {
             _buildSummaryCard(),
             const SizedBox(height: 16),
             _buildCalibrationCard(),
+            const SizedBox(height: 16),
+            _buildCouponBankrollCard(context),
             const SizedBox(height: 16),
             if (trackRecord.settledCount == 0)
               _buildEmptyStateCard(supported)
@@ -319,6 +325,169 @@ class TrackRecordScreen extends StatelessWidget {
                     ),
                   ),
                 ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCouponBankrollCard(BuildContext context) {
+    final b = trackRecord.couponBankroll;
+    final profitColor = b.netProfit > 0.005
+        ? AppColors.neonGreen
+        : (b.netProfit < -0.005 ? AppColors.coralRed : AppColors.textPrimary);
+    final roiColor = b.roiPct == null
+        ? AppColors.neonBlue
+        : (b.roiPct! > 0.005
+            ? AppColors.neonGreen
+            : (b.roiPct! < -0.005 ? AppColors.coralRed : AppColors.textPrimary));
+    final bankrollColor = b.currentBankroll >= b.initialBankroll - 0.005
+        ? AppColors.neonGreen
+        : AppColors.neonOrange;
+
+    return Container(
+      key: const ValueKey('track_record_coupon_bankroll_card'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Row(
+            children: [
+              Icon(
+                Icons.receipt_long_rounded,
+                size: 18,
+                color: AppColors.neonGreen,
+              ),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Sanal İddaa Kasası & Kupon Karnesi',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _MetricTile(
+                  label: 'Güncel Sanal Kasa',
+                  value: b.formattedCurrentBankroll,
+                  subtitle: 'Başlangıç: ${b.formattedInitialBankroll}',
+                  valueColor: bankrollColor,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _MetricTile(
+                  label: 'Net Kâr / Zarar',
+                  value: b.formattedNetProfit,
+                  subtitle:
+                      'Birim: ${CouponBankrollModel.formatPoints(b.unitStake)} Puan',
+                  valueColor: profitColor,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _MetricTile(
+                  label: 'Sanal Kasa %ROI',
+                  value: b.formattedRoi,
+                  subtitle: 'İsabet: ${b.formattedWinRate}',
+                  valueColor: roiColor,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _MetricTile(
+                  label: 'Kupon Dağılımı',
+                  value: '${b.wonCouponsCount}K / ${b.lostCouponsCount}Kyb',
+                  subtitle: 'Bekleyen: ${b.pendingCouponsCount} kupon',
+                  valueColor: AppColors.neonBlue,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            b.disclaimer,
+            style: const TextStyle(
+              color: AppColors.textMuted,
+              fontSize: 11.5,
+              height: 1.35,
+            ),
+          ),
+          if (coupons != null) ...[
+            const SizedBox(height: 12),
+            Material(
+              color: AppColors.neonGreen.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(10),
+              child: InkWell(
+                key: const ValueKey('track_record_open_coupons_button'),
+                borderRadius: BorderRadius.circular(10),
+                onTap: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => CouponsScreen(
+                        coupons: coupons!,
+                        trackRecord: trackRecord,
+                        isOfflineCache: isOfflineCache,
+                      ),
+                    ),
+                  );
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 9,
+                  ),
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: AppColors.neonGreen.withValues(alpha: 0.4),
+                    ),
+                  ),
+                  child: const Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(
+                        Icons.receipt_long_rounded,
+                        size: 15,
+                        color: AppColors.neonGreen,
+                      ),
+                      SizedBox(width: 6),
+                      Flexible(
+                        child: Text(
+                          'Sanal Kuponları Gör',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: AppColors.neonGreen,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ],

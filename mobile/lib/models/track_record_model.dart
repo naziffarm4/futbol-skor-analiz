@@ -1,3 +1,5 @@
+import 'coupon_model.dart';
+
 class TrackRecordMetrics {
   final String leagueId;
   final String leagueName;
@@ -337,6 +339,7 @@ class TrackRecordModel {
   final VsMarketMetrics vsMarketMetrics;
   final Map<String, TrackRecordMetrics> byLeague;
   final List<SettledMatchItem> recentSettled;
+  final CouponBankrollModel couponBankroll;
 
   const TrackRecordModel({
     this.schemaVersion = 1,
@@ -351,6 +354,7 @@ class TrackRecordModel {
     this.vsMarketMetrics = const VsMarketMetrics.empty(),
     this.byLeague = const <String, TrackRecordMetrics>{},
     this.recentSettled = const <SettledMatchItem>[],
+    this.couponBankroll = const CouponBankrollModel.empty(),
   });
 
   const TrackRecordModel.empty() : this();
@@ -417,6 +421,13 @@ class TrackRecordModel {
     final parsedGenAt =
         rawGenAt.isEmpty ? null : DateTime.tryParse(rawGenAt)?.toUtc();
 
+    final rawCouponBankroll = json['coupon_bankroll'];
+    final couponBankroll = rawCouponBankroll is Map
+        ? CouponBankrollModel.fromJson(
+            Map<String, dynamic>.from(rawCouponBankroll),
+          )
+        : const CouponBankrollModel.empty();
+
     return TrackRecordModel(
       schemaVersion: _parseNonNegativeInt(json['schema_version'], 1),
       modelVersion: _parseString(json['model_version'], 'dc_mle_v4_pure'),
@@ -430,6 +441,7 @@ class TrackRecordModel {
       vsMarketMetrics: vsMarketMetrics,
       byLeague: parsedByLeague,
       recentSettled: parsedRecent,
+      couponBankroll: couponBankroll,
     );
   }
 

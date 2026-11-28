@@ -39,8 +39,11 @@ jobs:
           mkdir -p dist/ledger engine/data/ledger_backup
           PAGES_BASE="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}"
           curl -fsSL --max-time 15 "$PAGES_BASE/bulletin.json" -o dist/bulletin.json || rm -f dist/bulletin.json
+          curl -fsSL --max-time 15 "$PAGES_BASE/coupons.json" -o dist/coupons.json || rm -f dist/coupons.json
           curl -fsSL --max-time 15 "$PAGES_BASE/ledger/predictions_ledger.jsonl" -o dist/ledger/predictions_ledger.jsonl || rm -f dist/ledger/predictions_ledger.jsonl
           curl -fsSL --max-time 15 "$PAGES_BASE/ledger/settled_results.jsonl" -o dist/ledger/settled_results.jsonl || rm -f dist/ledger/settled_results.jsonl
+          curl -fsSL --max-time 15 "$PAGES_BASE/ledger/coupons_ledger.jsonl" -o dist/ledger/coupons_ledger.jsonl || rm -f dist/ledger/coupons_ledger.jsonl
+          curl -fsSL --max-time 15 "$PAGES_BASE/ledger/settled_coupons.jsonl" -o dist/ledger/settled_coupons.jsonl || rm -f dist/ledger/settled_coupons.jsonl
 
       - name: Restore and save API cache and quota budget
         uses: actions/cache@v4
@@ -69,6 +72,18 @@ jobs:
               Path("dist/ledger/settled_results.jsonl"),
               Path("engine/data/ledger_backup/settled_results.jsonl"),
               key_fields=("match_key", "model_version"),
+              sort_field="settled_at",
+          )
+          merge_jsonl_records(
+              Path("dist/ledger/coupons_ledger.jsonl"),
+              Path("engine/data/ledger_backup/coupons_ledger.jsonl"),
+              key_fields=("coupon_id", "model_version"),
+              sort_field="frozen_at",
+          )
+          merge_jsonl_records(
+              Path("dist/ledger/settled_coupons.jsonl"),
+              Path("engine/data/ledger_backup/settled_coupons.jsonl"),
+              key_fields=("coupon_id", "model_version"),
               sort_field="settled_at",
           )
           PY
@@ -105,6 +120,7 @@ jobs:
               "leagues_meta",
               "calibration",
               "track_record",
+              "coupons",
               "leagues",
           }
           missing = required_keys - data.keys()
@@ -112,17 +128,45 @@ jobs:
               raise SystemExit(f"HATA: Eksik bulten alanlari: {sorted(missing)}")
 
           track_record_path = dist_dir / "track_record.json"
+          coupons_path = dist_dir / "coupons.json"
           ledger_file_path = dist_dir / "ledger" / "predictions_ledger.jsonl"
+          coupons_ledger_path = dist_dir / "ledger" / "coupons_ledger.jsonl"
           if not track_record_path.is_file():
               raise SystemExit("HATA: dist/track_record.json bulunamadi.")
+          if not coupons_path.is_file():
+              raise SystemExit("HATA: dist/coupons.json bulunamadi.")
           if not ledger_file_path.is_file():
               raise SystemExit("HATA: dist/ledger/predictions_ledger.jsonl bulunamadi.")
+          if not coupons_ledger_path.is_file():
+              raise SystemExit("HATA: dist/ledger/coupons_ledger.jsonl bulunamadi.")
+
+          coupons_file_data = json.loads(coupons_path.read_text(encoding="utf-8"))
+          if not isinstance(coupons_file_data, dict):
+              raise SystemExit("HATA: dist/coupons.json gecerli bir JSON sozlugu olmali.")
 
           track_record = data.get("track_record")
           if not isinstance(track_record, dict):
               raise SystemExit("HATA: bulletin.track_record sozluk olmali.")
           if not isinstance(data.get("calibration"), dict) or not isinstance(track_record.get("calibration"), dict):
               raise SystemExit("HATA: calibration alani hem bulletin hem track_record icinde sozluk olmali.")
+          coupons_obj = data.get("coupons")
+          coupon_bankroll = track_record.get("coupon_bankroll")
+          if not isinstance(coupons_obj, dict) or not isinstance(coupon_bankroll, dict):
+              raise SystemExit("HATA: bulletin.coupons ve track_record.coupon_bankroll sozluk olmali.")
+
+          for active_c in coupons_file_data.get("active_coupons", ()):
+              if active_c.get("mbs_satisfied") is not True:
+                  raise SystemExit(f"HATA: Kupon mbs_satisfied True olmali: {active_c.get('coupon_id')}")
+              legs_cnt = int(active_c.get("legs_count", 0))
+              mbs_req = int(active_c.get("mbs_required", 1))
+              sels = active_c.get("selections") or []
+              if legs_cnt < mbs_req or len(sels) != legs_cnt:
+                  raise SystemExit(f"HATA: Kupon MBS/bacak sayisi gecersiz: {active_c.get('coupon_id')}")
+              m_keys = [str(s.get("match_key") or "").strip() for s in sels]
+              if not all(m_keys) or len(set(m_keys)) != len(sels):
+                  raise SystemExit(f"HATA: Kupon icinde tekrarlayan veya bos match_key: {active_c.get('coupon_id')}")
+
+          current_bankroll = float(coupon_bankroll.get("current_bankroll", 1000.0))
           pending_count = int(track_record.get("pending_count", 0))
           settled_count = int(track_record.get("settled_count", 0))
           if pending_count + settled_count <= 0:
@@ -215,11 +259,13 @@ jobs:
               f'      <div class="stat">Haftalık Tahmin Maçı<b>{total_matches}</b></div>',
               f'      <div class="stat">Analiz Edilen Oynanmış Maç<b>{int(data.get("total_played_matches", 0))}</b></div>',
               f'      <div class="stat">Dondurulmuş / Sonuçlanan Tahmin<b>{pending_count} / {settled_count}</b></div>',
+              f'      <div class="stat">Sanal Kasa (Paper-Trading)<b>{current_bankroll:.1f} puan</b></div>',
               f'      <div class="stat">Aktif Sakat / Eksik Oyuncu<b>{int(data.get("total_injuries", 0))}</b></div>',
               f'      <div class="stat">Aktif Veri Kaynağı<b>{sources_count}/{sources_total}</b></div>',
               "    </section>",
               f'    <section class="grid">{cards_html}</section>',
               '    <a class="btn" href="./bulletin.json">Canlı JSON Bültenini Aç (./bulletin.json)</a>',
+              '    <a class="btn btn-sec" href="./coupons.json">Canlı Sanal İddaa Kuponları (./coupons.json)</a>',
               '    <a class="btn btn-sec" href="./track_record.json">Canlı Performans Karnesi (./track_record.json)</a>',
               "  </main>",
               "</body>",

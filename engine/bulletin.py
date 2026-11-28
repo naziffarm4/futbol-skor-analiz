@@ -14,6 +14,15 @@ from typing import Any
 
 from engine.calibration import resolve_calibration_state
 from engine.config import DEFAULT_SEASON, LEAGUES, PROJECT_ROOT, LeagueId
+from engine.coupons import (
+    build_coupons_payload,
+    build_weekly_iddaa_coupons,
+    freeze_coupons,
+    resolve_bulletin_iddaa_odds,
+    save_coupons_payload,
+    settle_coupons,
+    summarize_coupon_bankroll,
+)
 from engine.evaluator import build_track_record, save_track_record, settle_finished_matches
 from engine.ledger import freeze_bulletin_predictions
 from engine.models.schemas import Injury, League, Match, MatchStatus, Team
@@ -519,6 +528,12 @@ def build_bulletin_payload(
     total_injuries = sum(int(lg["injuries_count"]) for lg in leagues_out)
     total_played_matches = sum(int(lg.get("played_matches_count", 0)) for lg in leagues_out)
     season = str(leagues_out[0]["season"]) if leagues_out else DEFAULT_SEASON
+    existing_coupons = (
+        copy.deepcopy(existing_bulletin["coupons"])
+        if isinstance(existing_bulletin, dict)
+        and isinstance(existing_bulletin.get("coupons"), dict)
+        else build_coupons_payload([], [])
+    )
     existing_tr = (
         copy.deepcopy(existing_bulletin["track_record"])
         if isinstance(existing_bulletin, dict)
@@ -533,6 +548,10 @@ def build_bulletin_payload(
     else:
         calibration_dict = resolve_calibration_state([]).to_dict()
     existing_tr.setdefault("calibration", copy.deepcopy(calibration_dict))
+    existing_tr.setdefault(
+        "coupon_bankroll",
+        copy.deepcopy(existing_coupons.get("bankroll") or summarize_coupon_bankroll()),
+    )
 
     return {
         "data_source": _format_data_source_label(sources_used),
@@ -548,6 +567,7 @@ def build_bulletin_payload(
         "leagues_meta": _build_leagues_meta(leagues_out),
         "calibration": calibration_dict,
         "track_record": existing_tr,
+        "coupons": existing_coupons,
         "leagues": leagues_out,
     }
 
@@ -630,10 +650,19 @@ def load_bulletin_from_disk(*, cache_path: Path | None = None) -> dict[str, Any]
         )
     if not isinstance(raw.get("leagues_meta"), list):
         raw["leagues_meta"] = _build_leagues_meta(raw["leagues"])
+    if not isinstance(raw.get("coupons"), dict):
+        raw["coupons"] = build_coupons_payload([], [])
+    if not isinstance(raw["coupons"].get("bankroll"), dict):
+        raw["coupons"]["bankroll"] = summarize_coupon_bankroll(
+            raw["coupons"].get("active_coupons") or (),
+            raw["coupons"].get("settled_coupons") or (),
+        )
     if not isinstance(raw.get("track_record"), dict):
-        raw["track_record"] = build_track_record([], [])
+        raw["track_record"] = build_track_record([], [], coupon_bankroll=raw["coupons"]["bankroll"])
     if not isinstance(raw["track_record"].get("calibration"), dict):
         raw["track_record"]["calibration"] = resolve_calibration_state([]).to_dict()
+    if not isinstance(raw["track_record"].get("coupon_bankroll"), dict):
+        raw["track_record"]["coupon_bankroll"] = copy.deepcopy(raw["coupons"]["bankroll"])
     if not isinstance(raw.get("calibration"), dict):
         raw["calibration"] = copy.deepcopy(raw["track_record"]["calibration"])
 
@@ -670,8 +699,9 @@ def export_bulletin_file(
     *,
     ledger_dir: Path | None = None,
     track_record_path: Path | None = None,
+    coupons_path: Path | None = None,
 ) -> dict[str, Any]:
-    """CycleResult çıktısını önceki bültenle birleştirip defter + karne + bülteni atomik yazar."""
+    """CycleResult çıktısını önceki bültenle birleştirip defter + kupon + karne + bülteni atomik yazar."""
     target = Path(output_path)
     existing = load_bulletin_from_disk(cache_path=target)
     if existing is None and target.resolve() != BULLETIN_CACHE_PATH.resolve():
@@ -683,6 +713,11 @@ def export_bulletin_file(
         Path(track_record_path)
         if track_record_path is not None
         else (target.parent / "track_record.json")
+    )
+    effective_coupons_path = (
+        Path(coupons_path)
+        if coupons_path is not None
+        else (target.parent / "coupons.json")
     )
 
     if int(bulletin.get("total_matches", 0)) > 0:
@@ -709,7 +744,43 @@ def export_bulletin_file(
             teams_by_id=teams_by_id,
             season_by_league=season_by_league,
         )
-        track_record = build_track_record(ledger_records, settled_records)
+
+        allow_net = bool(getattr(cycle.ingestion, "sources_used", None))
+        iddaa_odds = resolve_bulletin_iddaa_odds(
+            bulletin,
+            cycle_iddaa_odds=getattr(cycle.ingestion, "iddaa_odds", None),
+            cycle_market_odds=getattr(cycle.ingestion, "market_odds", None),
+            allow_network=allow_net,
+        )
+        weekly_coupons = build_weekly_iddaa_coupons(bulletin, iddaa_odds)
+        frozen_coupons = freeze_coupons(
+            weekly_coupons,
+            effective_ledger_dir / "coupons_ledger.jsonl",
+        )
+        settled_coupons = settle_coupons(
+            frozen_coupons,
+            settled_records,
+            finished_matches,
+            effective_ledger_dir / "settled_coupons.jsonl",
+            teams_by_id=teams_by_id,
+            season_by_league=season_by_league,
+        )
+        coupons_payload = build_coupons_payload(
+            frozen_coupons,
+            settled_coupons,
+            settled_matches=settled_records,
+            finished_matches=finished_matches,
+            teams_by_id=teams_by_id,
+            season_by_league=season_by_league,
+        )
+        save_coupons_payload(coupons_payload, effective_coupons_path)
+        bulletin["coupons"] = coupons_payload
+
+        track_record = build_track_record(
+            ledger_records,
+            settled_records,
+            coupon_bankroll=coupons_payload["bankroll"],
+        )
         bulletin["track_record"] = track_record
         if isinstance(track_record.get("calibration"), Mapping):
             bulletin["calibration"] = copy.deepcopy(dict(track_record["calibration"]))
