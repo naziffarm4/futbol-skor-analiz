@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from engine.calibration import apply_temperature_scaling
 from engine.models.schemas import (
     ALL_HT_FT_CODES,
     HT_FT_LABELS_TR,
@@ -262,6 +263,7 @@ def predict_score_distribution(
     market_probs: Mapping[str, Any] | None = None,
     market_blend_alpha: float | None = None,
     market_blend_alpha_ou: float | None = None,
+    temperature: float = 1.0,
 ) -> PoissonPredictionResult:
     """Takım katsayılarından veya doğrudan beklenen gollerden Dixon-Coles tam saha ve İY/MS dağılımlarını üretir."""
     if expected_home_goals_override is not None and expected_away_goals_override is not None:
@@ -373,6 +375,11 @@ def predict_score_distribution(
                 m_btts = _extract_finite_prob(market_probs, "p_btts_yes", "btts_yes_prob")
                 if m_btts is not None and 0.0 < m_btts < 1.0:
                     raw_btts_yes = min(1.0, max(0.0, (1.0 - alpha) * raw_btts_yes + alpha * m_btts))
+
+    if math.isfinite(temperature) and temperature > 0.0 and abs(float(temperature) - 1.0) > 1e-6:
+        raw_ph, raw_pd, raw_pa = apply_temperature_scaling(
+            raw_ph, raw_pd, raw_pa, float(temperature)
+        )
 
     bp_home, bp_draw, bp_away = _round_basis_points((raw_ph, raw_pd, raw_pa), 10000, (0, 1, 2))
     p_home = round(bp_home / 10000.0, 4)

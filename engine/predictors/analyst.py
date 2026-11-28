@@ -61,15 +61,34 @@ def _is_marquee_rivalry(home_name: str, away_name: str) -> bool:
     return False
 
 
+def _effective_sort_importance(inj: Injury) -> float:
+    if inj.importance_score is not None:
+        return float(inj.importance_score)
+    fallback = {ImpactLevel.HIGH: 0.78, ImpactLevel.MEDIUM: 0.50, ImpactLevel.LOW: 0.22}
+    return fallback.get(inj.impact_level, 0.20)
+
+
 def _prioritize_injuries(injuries: list[Injury]) -> list[Injury]:
-    ordered = sorted(
-        injuries,
-        key=lambda i: (
-            0 if getattr(i, "verified_by_multiple_sources", False) else 1,
-            IMPACT_ORDER.get(i.impact_level, 3),
-            i.player_name,
-        ),
-    )
+    has_importance = any(getattr(i, "importance_score", None) is not None for i in injuries)
+    if has_importance:
+        ordered = sorted(
+            injuries,
+            key=lambda i: (
+                -_effective_sort_importance(i),
+                0 if getattr(i, "verified_by_multiple_sources", False) else 1,
+                IMPACT_ORDER.get(i.impact_level, 3),
+                i.player_name,
+            ),
+        )
+    else:
+        ordered = sorted(
+            injuries,
+            key=lambda i: (
+                0 if getattr(i, "verified_by_multiple_sources", False) else 1,
+                IMPACT_ORDER.get(i.impact_level, 3),
+                i.player_name,
+            ),
+        )
     seen: set[str] = set()
     unique: list[Injury] = []
     for inj in ordered:
@@ -96,6 +115,45 @@ def _clean_reason(reason: str) -> str:
     return cleaned
 
 
+_UNIT_DATIVE: dict[int, str] = {
+    1: "ine",
+    2: "sine",
+    3: "üne",
+    4: "üne",
+    5: "ine",
+    6: "sına",
+    7: "sine",
+    8: "ine",
+    9: "una",
+}
+_TENS_DATIVE: dict[int, str] = {
+    0: "sıfırına",
+    10: "una",
+    20: "sine",
+    30: "una",
+    40: "ına",
+    50: "sine",
+    60: "ına",
+    70: "ine",
+    80: "ine",
+    90: "ına",
+    100: "üne",
+}
+
+
+def _pct_dative_suffix(pct: int) -> str:
+    unit = abs(pct) % 10
+    if unit != 0:
+        return _UNIT_DATIVE[unit]
+    return _TENS_DATIVE.get(abs(pct), "una")
+
+
+def _is_bench_injury(inj: Injury) -> bool:
+    if inj.player_role_label == "Yedek":
+        return True
+    return inj.importance_score is not None and inj.importance_score <= 0.25
+
+
 def _format_player_list(ordered: list[Injury], limit: int = 3) -> str:
     featured = ordered[:limit]
     chunks: list[str] = []
@@ -103,8 +161,28 @@ def _format_player_list(ordered: list[Injury], limit: int = 3) -> str:
         verified_tag = (
             ", çift kaynak onaylı" if getattr(inj, "verified_by_multiple_sources", False) else ""
         )
+        stat_parts: list[str] = []
+        if (inj.goals or 0) > 0 or (inj.assists or 0) > 0:
+            stat_parts.append(f"{inj.goals or 0}G {inj.assists or 0}A")
+        if inj.minutes_share is not None:
+            stat_parts.append(f"%{round(inj.minutes_share * 100)} süre")
+        stat_tag = f", {', '.join(stat_parts)}" if stat_parts else ""
+
+        if inj.goal_contribution_share is not None and inj.goal_contribution_share >= 0.18:
+            g_pct = round(inj.goal_contribution_share * 100)
+            lead_qual = f"takım gollerinin %{g_pct}'{_pct_dative_suffix(g_pct)} katkı veren "
+        elif _is_bench_injury(inj):
+            if inj.minutes_share is not None:
+                lead_qual = f"süre payı %{round(inj.minutes_share * 100)} olan yedek oyuncu "
+            else:
+                lead_qual = "yedek oyuncu "
+        elif inj.minutes_share is not None and inj.minutes_share >= 0.65:
+            lead_qual = f"süre payı %{round(inj.minutes_share * 100)} olan as oyuncu "
+        else:
+            lead_qual = ""
+
         chunks.append(
-            f"{inj.player_name} ({POSITION_LABELS_TR[inj.position]} - {_clean_reason(inj.reason)}{verified_tag})"
+            f"{lead_qual}{inj.player_name} ({POSITION_LABELS_TR[inj.position]} - {_clean_reason(inj.reason)}{stat_tag}{verified_tag})"
         )
     extra = len(ordered) - len(featured)
     text = ", ".join(chunks)
@@ -180,6 +258,11 @@ def _build_injury_paragraph(team_name: str, profile: TeamRatingProfile, *, is_ho
         else "Deplasmanda bu eksikleri telafi edebilmek için bloklar arası yardımlaşmanın üst seviyede tutulması şart."
     )
     absence_word = "yokluğu" if len(ordered) == 1 else "eksikleri"
+    if all(_is_bench_injury(inj) for inj in ordered):
+        return (
+            f"Maç öncesinde {names_text} {absence_word} ilk 11 kurgusunu sınırlı etkiliyor; "
+            f"{team_name} adına yalnızca kulübe alternatiflerinde {effect_text}. {venue_tail}"
+        )
     return f"{prefix}{names_text} {absence_word}, {team_name} adına {effect_text}. {venue_tail}"
 
 
@@ -190,16 +273,21 @@ def _build_team_form_paragraph(team_name: str, profile: TeamRatingProfile, *, is
     home_clean_sheets = max(0, profile.clean_sheets - profile.away_clean_sheets)
 
     if profile.played == 0:
+        squad_zero_note = (
+            f" Sağlam ilk 11 çekirdeğinin kadro kalite puanı {profile.squad_quality_score:.1f}/100 düzeyinde bulunuyor."
+            if profile.squad_quality_score is not None
+            else ""
+        )
         if is_home:
             return (
                 f"Sezonun bu bölümünde henüz tamamlanmış resmi lig maçı bulunmayan {team_name}, "
                 f"taraftarı önünde oynayacağı bu karşılaşmayla birlikte iç saha ritmini yakalamayı hedefliyor. "
-                f"Takımın sahaya dengeli bir yerleşimle çıkıp savunma güvenliğini elden bırakmadan skor araması bekleniyor."
+                f"Takımın sahaya dengeli bir yerleşimle çıkıp savunma güvenliğini elden bırakmadan skor araması bekleniyor.{squad_zero_note}"
             )
         return (
             f"Henüz resmi lig sınavı kaydı bulunmayan {team_name}, bu dış saha randevusunda kontrollü bir "
             f"başlangıç yaparak oyun disiplinini korumaya odaklanacak. "
-            f"Konuk ekip, savunmada kalesini gole kapatıp hızlı hücumlarla etkili olmayı amaçlıyor."
+            f"Konuk ekip, savunmada kalesini gole kapatıp hızlı hücumlarla etkili olmayı amaçlıyor.{squad_zero_note}"
         )
 
     overall_gpg = profile.goals_for / profile.played
@@ -320,7 +408,13 @@ def _build_team_form_paragraph(team_name: str, profile: TeamRatingProfile, *, is
             f"gollerinin yaklaşık yüzde {ht_att_pct}'ini ilk yarılarda buluyor."
         )
 
-    return f"{lead} {venue_record}. {cs_clause}{extra_metrics_sentence}"
+    squad_quality_sentence = (
+        f" Sağlam ilk 11 çekirdeğinin kadro kalite puanı {profile.squad_quality_score:.1f}/100 seviyesinde yer alıyor."
+        if profile.squad_quality_score is not None
+        else ""
+    )
+
+    return f"{lead} {venue_record}. {cs_clause}{extra_metrics_sentence}{squad_quality_sentence}"
 
 
 def _pure_matrix_1x2(matrix: list[list[float]]) -> tuple[float, float, float]:

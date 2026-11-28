@@ -54,6 +54,8 @@ class TrackRecordScreen extends StatelessWidget {
           children: [
             _buildSummaryCard(),
             const SizedBox(height: 16),
+            _buildCalibrationCard(),
+            const SizedBox(height: 16),
             if (trackRecord.settledCount == 0)
               _buildEmptyStateCard(supported)
             else ...[
@@ -153,6 +155,170 @@ class TrackRecordScreen extends StatelessWidget {
                 color: AppColors.textMuted,
                 fontSize: 11.5,
                 fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCalibrationCard() {
+    final cal = trackRecord.calibration;
+    final statusColor = cal.active
+        ? AppColors.neonGreen
+        : (cal.source == 'live_ledger_neutral_locked'
+            ? AppColors.neonOrange
+            : AppColors.neonBlue);
+    final statusLabel = cal.active ? 'Aktif' : 'Nötr Kilitli';
+    final minReq = cal.minSamplesRequired > 0 ? cal.minSamplesRequired : 30;
+    final needsMoreSamples = cal.settledMatchesUsed < minReq;
+    final progress = (cal.settledMatchesUsed / minReq).clamp(0.0, 1.0);
+    final hasLogLossPair = cal.logLossBefore != null && cal.logLossAfter != null;
+
+    return Container(
+      key: const ValueKey('track_record_calibration_card'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: statusColor.withValues(alpha: 0.38)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.tune_rounded,
+                size: 18,
+                color: statusColor,
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Otomatik Kalibrasyon (Karneden Öğrenme)',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: AppColors.cardElevated,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AppColors.border),
+                ),
+                child: Text(
+                  'T = ${cal.temperature.toStringAsFixed(2)}',
+                  style: const TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 9,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: statusColor.withValues(alpha: 0.4),
+                  ),
+                ),
+                child: Text(
+                  statusLabel,
+                  style: TextStyle(
+                    color: statusColor,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Text(
+            cal.sourceLabelTr,
+            style: const TextStyle(
+              color: AppColors.textSecondary,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          if (needsMoreSamples) ...[
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: LinearProgressIndicator(
+                value: progress,
+                minHeight: 6,
+                backgroundColor: AppColors.cardElevated,
+                valueColor: AlwaysStoppedAnimation<Color>(statusColor),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Eşik İlerlemesi: ${cal.settledMatchesUsed}/$minReq sonuçlanan maç (Aşırı-uyum kalkanı aktif)',
+              style: const TextStyle(
+                color: AppColors.textMuted,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+          if (hasLogLossPair) ...[
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: AppColors.cardElevated,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const Text(
+                    'Doğrulama Log-Loss',
+                    style: TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  Text(
+                    'Önce: ${_fmtDec(cal.logLossBefore)} -> Sonra: ${_fmtDec(cal.logLossAfter)}',
+                    style: TextStyle(
+                      color: statusColor,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ],
               ),
             ),
           ],

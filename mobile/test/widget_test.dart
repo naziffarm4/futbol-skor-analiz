@@ -2127,5 +2127,315 @@ void main() {
         expect(find.text('RPS 0.1152'), findsOneWidget);
       },
     );
+
+    test(
+      'Test 21: GÖREV-17 InjuryModel oyuncu katkı alanları ve CalibrationStatusModel JSON sözleşmesi / geri uyumluluğu',
+      () {
+        final starInjury = InjuryModel.fromJson(const <String, dynamic>{
+          'id': 1,
+          'team_id': 10,
+          'player_name': 'Mauro Icardi',
+          'position': 'FW',
+          'reason': 'Diz sakatlığı',
+          'return_date': '2025-05-01',
+          'impact_level': 'HIGH',
+          'verified_by_multiple_sources': true,
+          'sources': <String>['Transfermarkt', 'ESPN'],
+          'minutes_share': 0.84,
+          'goals': 9,
+          'assists': 4,
+          'goal_contribution_share': 0.34,
+          'importance_score': 0.94,
+          'player_role_label': 'Yıldız / As',
+        });
+        expect(starInjury.hasPlayerStats, isTrue);
+        expect(starInjury.minutesShare, closeTo(0.84, 1e-6));
+        expect(starInjury.goals, 9);
+        expect(starInjury.assists, 4);
+        expect(starInjury.goalContributionShare, closeTo(0.34, 1e-6));
+        expect(starInjury.importanceScore, closeTo(0.94, 1e-6));
+        expect(starInjury.playerRoleLabel, 'Yıldız / As');
+        expect(
+          starInjury.formattedStatsSummary,
+          '%84 süre • 9G 4A • %34 gol payı',
+        );
+
+        final benchInjury = InjuryModel.fromJson(const <String, dynamic>{
+          'id': 2,
+          'team_id': 10,
+          'player_name': 'Genç Oyuncu',
+          'position': 'DEF',
+          'reason': 'Kas ağrısı',
+          'impact_level': 'LOW',
+          'minutes_share': 0.06,
+          'goals': 0,
+          'assists': 0,
+          'player_role_label': 'Yedek',
+        });
+        expect(benchInjury.hasPlayerStats, isTrue);
+        expect(benchInjury.formattedStatsSummary, '%6 süre');
+
+        final legacyInjury = InjuryModel.fromJson(const <String, dynamic>{
+          'id': 3,
+          'team_id': 10,
+          'player_name': 'Eski Kayıt',
+          'position': 'MID',
+          'reason': 'Sakatlık',
+          'impact_level': 'MEDIUM',
+        });
+        expect(legacyInjury.hasPlayerStats, isFalse);
+        expect(legacyInjury.formattedStatsSummary, isNull);
+        expect(legacyInjury.playerRoleLabel, isNull);
+
+        expect(
+          const CalibrationStatusModel.empty().sourceLabelTr,
+          'Veri Biriktiriliyor (Nötr T=1.00)',
+        );
+        expect(
+          CalibrationStatusModel.fromJson(const <String, dynamic>{
+            'source': 'live_ledger_feedback',
+            'active': true,
+            'temperature': 1.12,
+          }).sourceLabelTr,
+          'Canlı Karne Geri Beslemesi (Aktif)',
+        );
+        expect(
+          CalibrationStatusModel.fromJson(const <String, dynamic>{
+            'source': 'live_ledger_neutral_locked',
+          }).sourceLabelTr,
+          'Aşırı-Uyum Kalkanı (T=1.00 Kilitli)',
+        );
+        expect(
+          CalibrationStatusModel.fromJson(const <String, dynamic>{
+            'source': 'historical_prior',
+          }).sourceLabelTr,
+          'Tarihsel Öncel Kalibrasyon',
+        );
+      },
+    );
+
+    testWidgets(
+      'Test 22: GÖREV-17 InjuriesList oyuncu rol rozetleri (Yıldız / As, İlk 11, Rotasyon, Yedek) 360x800 ekranda sıfır taşmayla çizilir',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final homeInjuries = <InjuryModel>[
+          InjuryModel.fromJson(const <String, dynamic>{
+            'id': 1,
+            'team_id': 10,
+            'player_name': 'Mauro Emanuel Icardi Rivero',
+            'position': 'FW',
+            'reason': 'Diz çapraz bağ sakatlığı',
+            'return_date': '2027-05-01',
+            'impact_level': 'HIGH',
+            'verified_by_multiple_sources': true,
+            'sources': <String>['Transfermarkt', 'ESPN'],
+            'minutes_share': 0.84,
+            'goals': 9,
+            'assists': 4,
+            'goal_contribution_share': 0.34,
+            'importance_score': 0.94,
+            'player_role_label': 'Yıldız / As',
+          }),
+          InjuryModel.fromJson(const <String, dynamic>{
+            'id': 2,
+            'team_id': 10,
+            'player_name': 'Lucas Torreira Di Pascua',
+            'position': 'MID',
+            'reason': 'Sarı kart cezası',
+            'return_date': '2026-12-06',
+            'impact_level': 'HIGH',
+            'verified_by_multiple_sources': true,
+            'minutes_share': 0.91,
+            'goals': 1,
+            'assists': 2,
+            'player_role_label': 'İlk 11',
+          }),
+        ];
+
+        final awayInjuries = <InjuryModel>[
+          InjuryModel.fromJson(const <String, dynamic>{
+            'id': 3,
+            'team_id': 20,
+            'player_name': 'İrfan Can Kahveci',
+            'position': 'MID',
+            'reason': 'Arka adale gerilmesi',
+            'return_date': '2026-12-12',
+            'impact_level': 'MEDIUM',
+            'minutes_share': 0.38,
+            'goals': 2,
+            'assists': 3,
+            'player_role_label': 'Rotasyon',
+          }),
+          InjuryModel.fromJson(const <String, dynamic>{
+            'id': 4,
+            'team_id': 20,
+            'player_name': 'Ertuğrul Çetin',
+            'position': 'GK',
+            'reason': 'Omuz ağrısı',
+            'impact_level': 'LOW',
+            'minutes_share': 0.06,
+            'player_role_label': 'Yedek',
+          }),
+        ];
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: InjuriesList(
+                  homeTeamName: 'Galatasaray',
+                  awayTeamName: 'Fenerbahçe',
+                  homeInjuries: homeInjuries,
+                  awayInjuries: awayInjuries,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(find.text('Yıldız / As'), findsOneWidget);
+        expect(
+          find.textContaining('%84 süre • 9G 4A'),
+          findsOneWidget,
+        );
+        expect(find.text('İlk 11'), findsOneWidget);
+        expect(find.text('Rotasyon'), findsOneWidget);
+        expect(find.text('Yedek'), findsOneWidget);
+        expect(find.text('%6 süre'), findsOneWidget);
+
+        final ilk11Text = tester.widget<Text>(find.text('İlk 11'));
+        expect(ilk11Text.style?.color, AppColors.neonOrange);
+        final rotasyonText = tester.widget<Text>(find.text('Rotasyon'));
+        expect(rotasyonText.style?.color, AppColors.neonBlue);
+      },
+    );
+
+    testWidgets(
+      'Test 23: GÖREV-17 TrackRecordScreen Otomatik Kalibrasyon kartı (<30 maç eşik ilerlemesi ve >=30 maç aktif kalibrasyon) 360x800 ekranda sıfır taşmayla çalışır',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        // 1. < 30 maç (8/30 eşik ilerlemesi, nötr T = 1.00)
+        final warmingRecord = TrackRecordModel.fromJson(const <String, dynamic>{
+          'schema_version': 1,
+          'model_version': 'dc_mle_v4_pure',
+          'pending_count': 28,
+          'settled_count': 8,
+          'calibration': <String, dynamic>{
+            'temperature': 1.0,
+            'active': false,
+            'source': 'insufficient_live_samples',
+            'settled_matches_used': 8,
+            'min_samples_required': 30,
+            'improvement_threshold': 0.002,
+            'log_loss_before': null,
+            'log_loss_after': null,
+            'log_loss_improvement': null,
+          },
+          'overall_metrics': <String, dynamic>{
+            'matches_count': 8,
+            'hit_1x2_count': 5,
+            'hit_1x2_rate': 0.625,
+            'rps_1x2': 0.1890,
+          },
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: TrackRecordScreen(trackRecord: warmingRecord),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(
+          find.byKey(const ValueKey('track_record_calibration_card')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Otomatik Kalibrasyon (Karneden Öğrenme)'),
+          findsOneWidget,
+        );
+        expect(find.text('T = 1.00'), findsOneWidget);
+        expect(find.text('Nötr Kilitli'), findsOneWidget);
+        expect(
+          find.text('Veri Biriktiriliyor (Nötr T=1.00)'),
+          findsOneWidget,
+        );
+        expect(find.byType(LinearProgressIndicator), findsOneWidget);
+        expect(
+          find.text(
+            'Eşik İlerlemesi: 8/30 sonuçlanan maç (Aşırı-uyum kalkanı aktif)',
+          ),
+          findsOneWidget,
+        );
+
+        // 2. >= 30 maç aktif kalibrasyon (T = 1.12, live_ledger_feedback, Log-Loss önce/sonra)
+        final activeRecord = TrackRecordModel.fromJson(const <String, dynamic>{
+          'schema_version': 1,
+          'model_version': 'dc_mle_v4_pure',
+          'pending_count': 32,
+          'settled_count': 42,
+          'calibration': <String, dynamic>{
+            'temperature': 1.12,
+            'active': true,
+            'source': 'live_ledger_feedback',
+            'settled_matches_used': 42,
+            'min_samples_required': 30,
+            'improvement_threshold': 0.002,
+            'log_loss_before': 0.9845,
+            'log_loss_after': 0.9712,
+            'log_loss_improvement': 0.0133,
+          },
+          'overall_metrics': <String, dynamic>{
+            'matches_count': 42,
+            'hit_1x2_count': 24,
+            'hit_1x2_rate': 0.5714,
+            'rps_1x2': 0.1920,
+          },
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: TrackRecordScreen(trackRecord: activeRecord),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(
+          find.byKey(const ValueKey('track_record_calibration_card')),
+          findsOneWidget,
+        );
+        expect(find.text('T = 1.12'), findsOneWidget);
+        expect(find.text('Aktif'), findsOneWidget);
+        expect(
+          find.text('Canlı Karne Geri Beslemesi (Aktif)'),
+          findsOneWidget,
+        );
+        expect(find.byType(LinearProgressIndicator), findsNothing);
+        expect(
+          find.text('Önce: 0.9845 -> Sonra: 0.9712'),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }

@@ -163,6 +163,7 @@ class TeamRatingProfile:
     corners_against_per_match: float | None = None
     espn_rank: int | None = None
     espn_points: int | None = None
+    squad_quality_score: float | None = None
     verified_injuries_count: int = 0
     sources_matched: list[str] = field(default_factory=list)
 
@@ -316,7 +317,14 @@ def calculate_injury_degradation(
 
     for inj in injuries:
         pos_map = INJURY_PENALTY_MATRIX.get(inj.position, {})
-        att_loss, def_vuln = pos_map.get(inj.impact_level, (0.0, 0.0))
+        imp = getattr(inj, "importance_score", None)
+        if imp is not None:
+            clamped_imp = min(1.0, max(0.0, float(imp)))
+            high_att, high_def = pos_map.get(ImpactLevel.HIGH, (0.0, 0.0))
+            att_loss = high_att * clamped_imp
+            def_vuln = high_def * clamped_imp
+        else:
+            att_loss, def_vuln = pos_map.get(inj.impact_level, (0.0, 0.0))
         weight = _injury_confidence_weight(inj, ref)
         total_attack_loss += att_loss * weight
         total_defense_vuln += def_vuln * weight
@@ -457,6 +465,9 @@ def _populate_external_metrics(profile: TeamRatingProfile, metric_obj: Any) -> N
     profile.espn_points = _opt_int(
         _metric_get(metric_obj, "espn_points", "points", "standing_points")
     )
+    raw_sq = _opt_float(_metric_get(metric_obj, "squad_quality_score"))
+    if raw_sq is not None:
+        profile.squad_quality_score = round(min(100.0, max(0.0, raw_sq)), 2)
 
     raw_sources = _metric_get(metric_obj, "sources_matched", "sources")
     if isinstance(raw_sources, (list, tuple, set)):

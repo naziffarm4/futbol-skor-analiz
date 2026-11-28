@@ -301,6 +301,7 @@ class PredictionService:
         rho: float | None = None,
         time_decay_xi: float | None = None,
         market_blend_alpha: float | None = None,
+        calibration_temperature: float = 1.0,
     ) -> PredictionServiceResult:
         """Verilen fikstür ve sakatlıklarla her SCHEDULED maç için Prediction ve TeamAnalysis üretir."""
         finished_list = (
@@ -448,6 +449,7 @@ class PredictionService:
                     home_ht_concede_share=home_prof.first_half_concede_share,
                     market_probs=match_market_probs,
                     market_blend_alpha=market_blend_alpha,
+                    temperature=calibration_temperature,
                 )
 
                 market_comp: MarketComparison | None = None
@@ -574,6 +576,7 @@ def run_prediction_pipeline(
     as_dict: bool = False,
     time_decay_xi: float | None = None,
     market_blend_alpha: float | None = None,
+    calibration_temperature: float = 1.0,
 ) -> PredictionServiceResult | dict[str, Any]:
     """Tek çağrımlık tahmin ve analiz orkestratör fonksiyonu."""
     service = PredictionService()
@@ -590,5 +593,6 @@ def run_prediction_pipeline(
         persist=persist,
         time_decay_xi=time_decay_xi,
         market_blend_alpha=market_blend_alpha,
+        calibration_temperature=calibration_temperature,
     )
     return res.to_dict() if as_dict else res

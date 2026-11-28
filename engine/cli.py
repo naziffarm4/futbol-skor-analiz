@@ -17,7 +17,9 @@ if __package__ in (None, ""):
 
 from engine.archive import save_snapshot
 from engine.bulletin import export_bulletin_file
+from engine.calibration import resolve_calibration_state
 from engine.config import LeagueId, Settings
+from engine.ledger import load_ledger_records
 from engine.runner import run_full_cycle
 
 logger = logging.getLogger(__name__)
@@ -100,10 +102,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         export_persist = persist and bool(
             cfg.supabase_url and cfg.resolve_api_key(use_service_role=True)
         )
+        effective_ledger_dir = (
+            args.ledger_dir
+            if args.ledger_dir is not None
+            else (args.export_bulletin.parent / "ledger")
+        )
+        existing_settled = load_ledger_records(effective_ledger_dir / "settled_results.jsonl")
+        cal_state = resolve_calibration_state(existing_settled)
         cycle = run_full_cycle(
             leagues=target_leagues,
             persist=export_persist,
             only_next_round=True,
+            calibration_temperature=cal_state.temperature,
+            calibration_state=cal_state.to_dict(),
         )
         bulletin = export_bulletin_file(
             cycle,

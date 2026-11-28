@@ -258,6 +258,72 @@ class SettledMatchItem {
   }
 }
 
+class CalibrationStatusModel {
+  final double temperature;
+  final bool active;
+  final String source;
+  final int settledMatchesUsed;
+  final int minSamplesRequired;
+  final double improvementThreshold;
+  final double? logLossBefore;
+  final double? logLossAfter;
+  final double? logLossImprovement;
+
+  const CalibrationStatusModel({
+    this.temperature = 1.0,
+    this.active = false,
+    this.source = 'neutral',
+    this.settledMatchesUsed = 0,
+    this.minSamplesRequired = 30,
+    this.improvementThreshold = 0.002,
+    this.logLossBefore,
+    this.logLossAfter,
+    this.logLossImprovement,
+  });
+
+  const CalibrationStatusModel.empty() : this();
+
+  String get sourceLabelTr {
+    switch (source) {
+      case 'live_ledger_feedback':
+        return 'Canlı Karne Geri Beslemesi (Aktif)';
+      case 'live_ledger_neutral_locked':
+        return 'Aşırı-Uyum Kalkanı (T=1.00 Kilitli)';
+      case 'historical_prior':
+        return 'Tarihsel Öncel Kalibrasyon';
+      default:
+        return 'Veri Biriktiriliyor (Nötr T=1.00)';
+    }
+  }
+
+  factory CalibrationStatusModel.fromJson(Map<String, dynamic>? json) {
+    if (json == null) return const CalibrationStatusModel.empty();
+    final rawTemp = TrackRecordModel._parseDoubleOrNull(json['temperature']);
+    return CalibrationStatusModel(
+      temperature: (rawTemp != null && rawTemp > 0) ? rawTemp : 1.0,
+      active: TrackRecordModel._parseBoolOrNull(json['active']) ?? false,
+      source: TrackRecordModel._parseString(json['source'], 'neutral'),
+      settledMatchesUsed: TrackRecordModel._parseNonNegativeInt(
+        json['settled_matches_used'],
+      ),
+      minSamplesRequired: TrackRecordModel._parseNonNegativeInt(
+        json['min_samples_required'],
+        30,
+      ),
+      improvementThreshold:
+          TrackRecordModel._parseDoubleOrNull(json['improvement_threshold']) ??
+          0.002,
+      logLossBefore: TrackRecordModel._parseDoubleOrNull(
+        json['log_loss_before'],
+      ),
+      logLossAfter: TrackRecordModel._parseDoubleOrNull(json['log_loss_after']),
+      logLossImprovement: TrackRecordModel._parseDoubleOrNull(
+        json['log_loss_improvement'],
+      ),
+    );
+  }
+}
+
 class TrackRecordModel {
   final int schemaVersion;
   final String modelVersion;
@@ -266,6 +332,7 @@ class TrackRecordModel {
   final int settledCount;
   final int htSettledCount;
   final Map<String, double> paramsSnapshot;
+  final CalibrationStatusModel calibration;
   final TrackRecordMetrics overallMetrics;
   final VsMarketMetrics vsMarketMetrics;
   final Map<String, TrackRecordMetrics> byLeague;
@@ -279,6 +346,7 @@ class TrackRecordModel {
     this.settledCount = 0,
     this.htSettledCount = 0,
     this.paramsSnapshot = const <String, double>{},
+    this.calibration = const CalibrationStatusModel.empty(),
     this.overallMetrics = const TrackRecordMetrics.empty(),
     this.vsMarketMetrics = const VsMarketMetrics.empty(),
     this.byLeague = const <String, TrackRecordMetrics>{},
@@ -301,6 +369,13 @@ class TrackRecordModel {
         }
       });
     }
+
+    final rawCalibration = json['calibration'];
+    final calibration = rawCalibration is Map
+        ? CalibrationStatusModel.fromJson(
+            Map<String, dynamic>.from(rawCalibration),
+          )
+        : const CalibrationStatusModel.empty();
 
     final rawOverall = json['overall_metrics'];
     final overallMetrics = rawOverall is Map
@@ -350,6 +425,7 @@ class TrackRecordModel {
       settledCount: _parseNonNegativeInt(json['settled_count']),
       htSettledCount: _parseNonNegativeInt(json['ht_settled_count']),
       paramsSnapshot: parsedParams,
+      calibration: calibration,
       overallMetrics: overallMetrics,
       vsMarketMetrics: vsMarketMetrics,
       byLeague: parsedByLeague,

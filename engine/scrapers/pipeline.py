@@ -29,6 +29,7 @@ from engine.scrapers.fusion import (
     build_market_odds_map,
     cross_validate_injuries,
     cross_validate_match_scores,
+    enrich_injuries_with_player_stats,
     fold_ascii,
     fuse_team_metrics,
 )
@@ -47,6 +48,8 @@ from engine.scrapers.sources import (
     ESPNLeagueData,
     FootballDataAdapter,
     FootballDataLeagueData,
+    PlayerStatsAdapter,
+    PlayerStatsLeagueData,
     QuotaBudgetTracker,
     SecondaryCheckAdapter,
     SecondaryCheckData,
@@ -68,6 +71,10 @@ CANONICAL_SOURCE_ORDER: tuple[str, ...] = (
     "Understat",
     "FotMob-xG",
     "ShotProxy-xG",
+    "FPL-PlayerStats",
+    "FotMob-PlayerStats",
+    "Understat-PlayerStats",
+    "ESPN-PlayerStats",
     "Transfermarkt",
     "SportsGambler",
     "TheSportsDB",
@@ -237,6 +244,7 @@ class IngestionPipeline:
         secondary_adapter: SecondaryCheckAdapter | None = None,
         api_football_adapter: ApiFootballAdapter | None = None,
         odds_adapter: TheOddsApiAdapter | None = None,
+        player_stats_adapter: PlayerStatsAdapter | None = None,
     ) -> None:
         both_mocked = fixtures_scraper is not None and injuries_scraper is not None
         if enable_multi_source is None:
@@ -244,11 +252,14 @@ class IngestionPipeline:
         else:
             self._enable_multi_source = bool(enable_multi_source)
 
-        explicit_legacy_bundle = (
+        explicit_core_bundle = (
             espn_adapter is not None
             and football_data_adapter is not None
             and understat_adapter is not None
             and secondary_adapter is not None
+        )
+        explicit_legacy_bundle = (
+            explicit_core_bundle
             and api_football_adapter is None
             and odds_adapter is None
         )
@@ -291,14 +302,23 @@ class IngestionPipeline:
             and odds_adapter is None
             and bool(env_cfg.the_odds_api_key)
         )
+        auto_player_stats = (
+            self._enable_multi_source
+            and not explicit_core_bundle
+            and player_stats_adapter is None
+        )
         self._owns_af = auto_af
         self._owns_odds = auto_odds
+        self._owns_player_stats = auto_player_stats
 
         self.api_football_adapter = api_football_adapter or (
             ApiFootballAdapter(tracker=shared_tracker) if auto_af else None
         )
         self.odds_adapter = odds_adapter or (
             TheOddsApiAdapter(tracker=shared_tracker) if auto_odds else None
+        )
+        self.player_stats_adapter = player_stats_adapter or (
+            PlayerStatsAdapter() if auto_player_stats else None
         )
 
     def close(self) -> None:
@@ -316,6 +336,8 @@ class IngestionPipeline:
             self.api_football_adapter.close()
         if self._owns_odds and self.odds_adapter is not None:
             self.odds_adapter.close()
+        if self._owns_player_stats and self.player_stats_adapter is not None:
+            self.player_stats_adapter.close()
 
     def __enter__(self) -> IngestionPipeline:
         return self
@@ -849,11 +871,13 @@ class IngestionPipeline:
         secondary_data: SecondaryCheckData | None = None
         af_data: ApiFootballLeagueData | None = None
         odds_data: TheOddsLeagueData | None = None
+        player_stats_data: PlayerStatsLeagueData | None = None
+        ps_diag_key = ""
         sources_used: list[str] = []
         source_diagnostics: dict[str, dict[str, Any]] = {}
 
         if self._enable_multi_source:
-            with ThreadPoolExecutor(max_workers=5) as pool:
+            with ThreadPoolExecutor(max_workers=6) as pool:
                 fut_espn = (
                     pool.submit(self.espn_adapter.fetch_league, league_id)
                     if self.espn_adapter is not None
@@ -890,6 +914,15 @@ class IngestionPipeline:
                 fut_odds = (
                     pool.submit(self.odds_adapter.fetch_league, league_id)
                     if self.odds_adapter is not None
+                    else None
+                )
+                fut_ps = (
+                    pool.submit(
+                        self.player_stats_adapter.fetch_league,
+                        league_id,
+                        season=active_season,
+                    )
+                    if self.player_stats_adapter is not None
                     else None
                 )
 
@@ -954,6 +987,23 @@ class IngestionPipeline:
                         logger.warning("İkincil kaynak yürütme hatası (%s): %s", league_id.value, exc)
                         source_diagnostics["TheSportsDB"] = make_source_diagnostic(
                             "TheSportsDB", ok=False, error=str(exc)
+                        )
+
+                if fut_ps is not None:
+                    try:
+                        player_stats_data, ps_diag = fut_ps.result()
+                        ps_diag_key = str(ps_diag.get("source") or "PlayerStats")
+                        source_diagnostics[ps_diag_key] = ps_diag
+                        if ps_diag.get("ok"):
+                            sources_used.append(ps_diag_key)
+                    except Exception as exc:
+                        logger.warning(
+                            "Oyuncu istatistik kaynağı yürütme hatası (%s): %s",
+                            league_id.value,
+                            exc,
+                        )
+                        source_diagnostics["PlayerStats"] = make_source_diagnostic(
+                            "PlayerStats", ok=False, error=str(exc)
                         )
 
             if self.understat_adapter is not None:
@@ -1144,6 +1194,21 @@ class IngestionPipeline:
                     f"{prev_espn_note}; {confirmed_scores} maç skoru doğrulandı".lstrip("; ")
                 )
 
+            if player_stats_data is not None and player_stats_data.players and injury_models:
+                injury_models, matched_inj_stats = enrich_injuries_with_player_stats(
+                    injury_models,
+                    team_models,
+                    player_stats_data,
+                    resolver=resolver,
+                )
+                if matched_inj_stats > 0 and ps_diag_key in source_diagnostics:
+                    prev_ps_note = source_diagnostics[ps_diag_key].get("note") or ""
+                    source_diagnostics[ps_diag_key]["note"] = (
+                        f"{prev_ps_note}; {matched_inj_stats} sakat oyuncu istatistikle eşleşti".lstrip(
+                            "; "
+                        )
+                    )
+
             team_metrics = fuse_team_metrics(
                 team_models,
                 resolver=resolver,
@@ -1153,6 +1218,8 @@ class IngestionPipeline:
                 secondary_data=secondary_data,
                 api_football_data=af_data,
                 odds_data=odds_data,
+                player_stats_data=player_stats_data,
+                injuries=injury_models,
                 primary_source_name=primary_team_source,
             )
             market_odds = build_market_odds_map(

@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from engine.calibration import CalibrationState, resolve_calibration_state
 from engine.config import LEAGUES, LeagueId
 from engine.predictors.service import PredictionService, PredictionServiceResult
 from engine.scrapers.pipeline import IngestionPipeline, PipelineResult
@@ -136,6 +137,9 @@ class CycleResult:
     source_diagnostics: dict[str, Any] = field(default_factory=dict)
     league_sources: dict[str, dict[str, Any]] = field(default_factory=dict)
     team_metrics: dict[Any, Any] = field(default_factory=dict)
+    calibration: dict[str, Any] = field(
+        default_factory=lambda: resolve_calibration_state(()).to_dict()
+    )
 
     def to_dict(self, *, include_records: bool = False) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -242,6 +246,8 @@ def run_full_cycle(
     status_tracker: RunnerStatus | None = None,
     ingestion_pipeline: IngestionPipeline | None = None,
     prediction_service: PredictionService | None = None,
+    calibration_temperature: float | None = None,
+    calibration_state: Mapping[str, Any] | None = None,
 ) -> CycleResult:
     """Hedef liglerin fikstür ve sakatlıklarını sırayla çekip tahmin ve analizlerini üretir."""
     target_leagues = _normalize_leagues(leagues)
@@ -296,6 +302,8 @@ def run_full_cycle(
                     pred_kwargs["market_odds"] = ing_market_odds
                     if isinstance(ing_market_odds, Mapping):
                         all_market_odds.update(ing_market_odds)
+                if calibration_temperature is not None:
+                    pred_kwargs["calibration_temperature"] = float(calibration_temperature)
 
                 pred_res = predictor.run(**pred_kwargs)
 
@@ -415,6 +423,24 @@ def run_full_cycle(
         tracker.total_injuries_processed += injuries_count
         tracker.total_predictions_generated += predictions_count
 
+    resolved_calibration = (
+        dict(calibration_state)
+        if calibration_state is not None
+        else (
+            CalibrationState(
+                temperature=float(calibration_temperature),
+                active=abs(float(calibration_temperature) - 1.0) >= 1e-4,
+                source=(
+                    "manual_override"
+                    if abs(float(calibration_temperature) - 1.0) >= 1e-4
+                    else "neutral"
+                ),
+            ).to_dict()
+            if calibration_temperature is not None
+            else resolve_calibration_state(()).to_dict()
+        )
+    )
+
     return CycleResult(
         status=final_status,
         started_at=started_at,
@@ -433,4 +459,5 @@ def run_full_cycle(
         source_diagnostics=all_source_diagnostics,
         league_sources=all_league_sources,
         team_metrics=all_team_metrics,
+        calibration=resolved_calibration,
     )

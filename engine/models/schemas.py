@@ -116,7 +116,16 @@ class Match(DBModel):
 
 
 class Injury(DBModel):
-    _non_db_fields: ClassVar[tuple[str, ...]] = ("verified_by_multiple_sources", "sources")
+    _non_db_fields: ClassVar[tuple[str, ...]] = (
+        "verified_by_multiple_sources",
+        "sources",
+        "minutes_share",
+        "goals",
+        "assists",
+        "goal_contribution_share",
+        "importance_score",
+        "player_role_label",
+    )
 
     id: int | None = None
     team_id: int = Field(..., gt=0)
@@ -127,6 +136,12 @@ class Injury(DBModel):
     impact_level: ImpactLevel
     verified_by_multiple_sources: bool = False
     sources: list[str] = Field(default_factory=lambda: ["Transfermarkt"])
+    minutes_share: float | None = Field(default=None, ge=0.0, le=1.0)
+    goals: int | None = Field(default=None, ge=0)
+    assists: int | None = Field(default=None, ge=0)
+    goal_contribution_share: float | None = Field(default=None, ge=0.0, le=1.0)
+    importance_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    player_role_label: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

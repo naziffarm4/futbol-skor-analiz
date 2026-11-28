@@ -783,6 +783,7 @@ class RunnerAndServiceTests(unittest.TestCase):
             "total_injuries",
             "total_played_matches",
             "leagues_meta",
+            "calibration",
             "track_record",
             "leagues",
         }

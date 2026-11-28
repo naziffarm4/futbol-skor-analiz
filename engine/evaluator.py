@@ -19,6 +19,7 @@ from engine.backtest.metrics import (
     multiclass_log_loss,
     ranked_probability_score,
 )
+from engine.calibration import resolve_calibration_state
 from engine.config import DEFAULT_SEASON, LEAGUES
 from engine.ledger import (
     CURRENT_MODEL_VERSION,
@@ -540,6 +541,7 @@ def build_track_record(
     *,
     model_version: str = CURRENT_MODEL_VERSION,
     now_utc: datetime | None = None,
+    calibration: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Dondurulmuş ve sonuçlanmış kayıtlardan mobil uyumlu track_record.json ağacını üretir."""
     now = parse_utc_datetime(now_utc) if now_utc is not None else datetime.now(UTC)
@@ -552,6 +554,13 @@ def build_track_record(
     settled_keys = {r["match_key"] for r in settled}
     pending = [r for r in ledger if r["match_key"] not in settled_keys]
     ht_settled_count = sum(1 for r in settled if r.get("actual_ht_ft") is not None)
+    cal_dict = (
+        dict(calibration)
+        if calibration is not None
+        else resolve_calibration_state(settled).to_dict()
+    )
+    params_snap = dict(DEFAULT_PARAMS_SNAPSHOT)
+    params_snap["calibration_temperature"] = float(cal_dict.get("temperature", 1.0))
 
     by_league: dict[str, dict[str, Any]] = {}
     for lid_str in _CANONICAL_LEAGUE_ORDER:
@@ -579,7 +588,8 @@ def build_track_record(
         "pending_count": len(pending),
         "settled_count": len(settled),
         "ht_settled_count": ht_settled_count,
-        "params_snapshot": dict(DEFAULT_PARAMS_SNAPSHOT),
+        "params_snapshot": params_snap,
+        "calibration": cal_dict,
         "overall_metrics": _summarize_slice(settled),
         "vs_market_metrics": _summarize_vs_market(settled),
         "by_league": by_league,

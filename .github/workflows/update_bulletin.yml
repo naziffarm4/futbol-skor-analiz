@@ -103,6 +103,7 @@ jobs:
               "generated_at",
               "total_played_matches",
               "leagues_meta",
+              "calibration",
               "track_record",
               "leagues",
           }
@@ -120,6 +121,8 @@ jobs:
           track_record = data.get("track_record")
           if not isinstance(track_record, dict):
               raise SystemExit("HATA: bulletin.track_record sozluk olmali.")
+          if not isinstance(data.get("calibration"), dict) or not isinstance(track_record.get("calibration"), dict):
+              raise SystemExit("HATA: calibration alani hem bulletin hem track_record icinde sozluk olmali.")
           pending_count = int(track_record.get("pending_count", 0))
           settled_count = int(track_record.get("settled_count", 0))
           if pending_count + settled_count <= 0:

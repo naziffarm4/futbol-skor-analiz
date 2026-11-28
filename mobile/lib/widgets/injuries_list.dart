@@ -156,10 +156,30 @@ class _InjuryTile extends StatelessWidget {
     }
   }
 
+  Color _roleAccentColor(String role) {
+    final normalized = role
+        .replaceAll('İ', 'i')
+        .replaceAll('I', 'ı')
+        .toLowerCase();
+    if (normalized.contains('yıldız') || normalized == 'as') {
+      return AppColors.coralRed;
+    }
+    if (normalized.contains('ilk 11')) {
+      return AppColors.neonOrange;
+    }
+    if (normalized.contains('rotasyon')) {
+      return AppColors.neonBlue;
+    }
+    return AppColors.textSecondary;
+  }
+
   @override
   Widget build(BuildContext context) {
     final posColor = _positionColor(injury.position);
     final impColor = _impactColor(injury.impactLevel);
+    final roleLabel = injury.playerRoleLabel?.trim();
+    final hasRole = roleLabel != null && roleLabel.isNotEmpty;
+    final statsSummary = injury.formattedStatsSummary;
 
     return Container(
       padding: const EdgeInsets.all(11),
@@ -244,6 +264,52 @@ class _InjuryTile extends StatelessWidget {
               ),
             ],
           ),
+          if (hasRole || statsSummary != null) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                if (hasRole)
+                  Builder(
+                    builder: (context) {
+                      final roleColor = _roleAccentColor(roleLabel);
+                      return Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 7,
+                          vertical: 2.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: roleColor.withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(
+                            color: roleColor.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Text(
+                          roleLabel,
+                          style: TextStyle(
+                            color: roleColor,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                if (statsSummary != null)
+                  Text(
+                    statsSummary,
+                    style: const TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+              ],
+            ),
+          ],
           const SizedBox(height: 6),
           Wrap(
             spacing: 8,

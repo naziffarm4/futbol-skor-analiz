@@ -12,6 +12,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
+from engine.calibration import resolve_calibration_state
 from engine.config import DEFAULT_SEASON, LEAGUES, PROJECT_ROOT, LeagueId
 from engine.evaluator import build_track_record, save_track_record, settle_finished_matches
 from engine.ledger import freeze_bulletin_predictions
@@ -348,6 +349,12 @@ def build_bulletin_payload(
                     getattr(inj, "verified_by_multiple_sources", False)
                 ),
                 "sources": inj_sources,
+                "minutes_share": getattr(inj, "minutes_share", None),
+                "goals": getattr(inj, "goals", None),
+                "assists": getattr(inj, "assists", None),
+                "goal_contribution_share": getattr(inj, "goal_contribution_share", None),
+                "importance_score": getattr(inj, "importance_score", None),
+                "player_role_label": getattr(inj, "player_role_label", None),
             }
             league_injuries.append(inj_dict)
             injuries_by_resolved_team.setdefault(resolved_tid, []).append(inj_dict)
@@ -518,6 +525,14 @@ def build_bulletin_payload(
         and isinstance(existing_bulletin.get("track_record"), dict)
         else build_track_record([], [])
     )
+    raw_cycle_cal = getattr(cycle, "calibration", None)
+    if isinstance(raw_cycle_cal, Mapping) and raw_cycle_cal.get("temperature") is not None:
+        calibration_dict = copy.deepcopy(dict(raw_cycle_cal))
+    elif isinstance(existing_tr.get("calibration"), Mapping):
+        calibration_dict = copy.deepcopy(dict(existing_tr["calibration"]))
+    else:
+        calibration_dict = resolve_calibration_state([]).to_dict()
+    existing_tr.setdefault("calibration", copy.deepcopy(calibration_dict))
 
     return {
         "data_source": _format_data_source_label(sources_used),
@@ -531,6 +546,7 @@ def build_bulletin_payload(
         "total_injuries": total_injuries,
         "total_played_matches": total_played_matches,
         "leagues_meta": _build_leagues_meta(leagues_out),
+        "calibration": calibration_dict,
         "track_record": existing_tr,
         "leagues": leagues_out,
     }
@@ -616,6 +632,10 @@ def load_bulletin_from_disk(*, cache_path: Path | None = None) -> dict[str, Any]
         raw["leagues_meta"] = _build_leagues_meta(raw["leagues"])
     if not isinstance(raw.get("track_record"), dict):
         raw["track_record"] = build_track_record([], [])
+    if not isinstance(raw["track_record"].get("calibration"), dict):
+        raw["track_record"]["calibration"] = resolve_calibration_state([]).to_dict()
+    if not isinstance(raw.get("calibration"), dict):
+        raw["calibration"] = copy.deepcopy(raw["track_record"]["calibration"])
 
     if target == BULLETIN_CACHE_PATH:
         _memory_cache = raw
@@ -691,6 +711,8 @@ def export_bulletin_file(
         )
         track_record = build_track_record(ledger_records, settled_records)
         bulletin["track_record"] = track_record
+        if isinstance(track_record.get("calibration"), Mapping):
+            bulletin["calibration"] = copy.deepcopy(dict(track_record["calibration"]))
         save_track_record(track_record, effective_track_path)
         save_bulletin_to_disk(bulletin, cache_path=target)
     return bulletin

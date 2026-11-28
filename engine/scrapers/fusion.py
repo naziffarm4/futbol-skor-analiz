@@ -4,16 +4,21 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass, field
 from difflib import SequenceMatcher
 from typing import Any
 
-from engine.models.schemas import Injury, Match, MatchStatus, Team
+from engine.models.schemas import ImpactLevel, Injury, Match, MatchStatus, Team
 from engine.scrapers.base import normalize_team_name
 from engine.scrapers.sources.api_football import ApiFootballLeagueData
 from engine.scrapers.sources.espn import ESPNLeagueData
 from engine.scrapers.sources.football_data import FootballDataLeagueData
+from engine.scrapers.sources.player_stats import (
+    PlayerSeasonStats,
+    PlayerStatsLeagueData,
+    compute_squad_quality_score,
+)
 from engine.scrapers.sources.secondary_check import SecondaryCheckData, SecondaryInjuryRecord
 from engine.scrapers.sources.the_odds_api import TheOddsLeagueData
 from engine.scrapers.sources.understat import UnderstatLeagueData, derive_xg_from_shots
@@ -407,6 +412,7 @@ class TeamMultiSourceMetrics:
     espn_points: int | None = None
     espn_goal_diff: int | None = None
     market_win_prob_avg: float | None = None
+    squad_quality_score: float | None = None
     sources_matched: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -437,6 +443,8 @@ def fuse_team_metrics(
     secondary_data: SecondaryCheckData | None = None,
     api_football_data: ApiFootballLeagueData | None = None,
     odds_data: TheOddsLeagueData | None = None,
+    player_stats_data: PlayerStatsLeagueData | None = None,
+    injuries: Sequence[Injury] = (),
     primary_source_name: str = "Transfermarkt",
 ) -> dict[int, TeamMultiSourceMetrics]:
     """Çoklu kaynaktan gelen takım metriklerini kanonik takım kimlikleri altında birleştirir."""
@@ -649,6 +657,27 @@ def fuse_team_metrics(
             if probs:
                 by_id[tid].market_win_prob_avg = round(sum(probs) / len(probs), 4)
 
+    # 7. Oyuncu sezon istatistiklerinden sağlam ilk 11 kadro kalite puanı (0-100)
+    if player_stats_data is not None and player_stats_data.players:
+        ps_label = player_stats_data.source_name or "PlayerStats"
+        players_by_ck: dict[str, list[PlayerSeasonStats]] = {}
+        for ps in player_stats_data.players:
+            p_ck = alias.resolve_key(ps.team_name)
+            if p_ck:
+                players_by_ck.setdefault(p_ck, []).append(ps)
+
+        inj_names_by_tid: dict[int, set[str]] = {}
+        for inj in injuries:
+            inj_names_by_tid.setdefault(inj.team_id, set()).add(inj.player_name)
+
+        for tid, tm_metric in by_id.items():
+            t_players = players_by_ck.get(tm_metric.canonical_key)
+            if t_players:
+                tm_metric.squad_quality_score = compute_squad_quality_score(
+                    t_players, inj_names_by_tid.get(tid, frozenset())
+                )
+                _add_source(tm_metric, ps_label)
+
     return by_id
 
 
@@ -733,10 +762,115 @@ def _players_match(name_a: str, name_b: str) -> bool:
         return True
 
     last_a, last_b = toks_a[-1], toks_b[-1]
-    if len(last_a) >= 4 and last_a == last_b:
+    if len(last_a) >= 3 and last_a == last_b:
         if toks_a[0][0] == toks_b[0][0]:
             return True
+
+    # Baş harf + soyadı İspanyol/Portekiz çift soyadlı tam isimle eşleşiyorsa ("A. Perez" <-> "Ayoze Perez Gutierrez")
+    if len(toks_a) >= 2 and len(toks_a[0]) == 1 and toks_a[0] == toks_b[0][0]:
+        rem_a = [t for t in toks_a[1:] if len(t) >= 4]
+        if rem_a and set(rem_a).issubset(set(toks_b[1:])):
+            return True
+    if len(toks_b) >= 2 and len(toks_b[0]) == 1 and toks_b[0] == toks_a[0][0]:
+        rem_b = [t for t in toks_b[1:] if len(t) >= 4]
+        if rem_b and set(rem_b).issubset(set(toks_a[1:])):
+            return True
     return False
+
+
+def _find_best_player_stat_match(
+    player_name: str,
+    candidates: Sequence[PlayerSeasonStats],
+) -> PlayerSeasonStats | None:
+    norm_target = _normalize_player_name(player_name)
+    if not norm_target or not candidates:
+        return None
+
+    best_cand: PlayerSeasonStats | None = None
+    best_score = -1.0
+    for cand in candidates:
+        matched = _players_match(player_name, cand.player_name) or any(
+            _players_match(player_name, al) for al in cand.aliases
+        )
+        if not matched:
+            continue
+        cand_norm = _normalize_player_name(cand.player_name)
+        sim = 1.0 if cand_norm == norm_target else SequenceMatcher(None, norm_target, cand_norm).ratio()
+        for al in cand.aliases:
+            al_norm = _normalize_player_name(al)
+            if al_norm == norm_target:
+                sim = max(sim, 0.98)
+            else:
+                sim = max(sim, SequenceMatcher(None, norm_target, al_norm).ratio())
+        rank_score = sim + min(0.01, cand.minutes / 100000.0)
+        if rank_score > best_score:
+            best_score = rank_score
+            best_cand = cand
+    return best_cand
+
+
+def _importance_to_impact_level(importance_score: float) -> ImpactLevel:
+    if importance_score >= 0.75:
+        return ImpactLevel.HIGH
+    if importance_score >= 0.35:
+        return ImpactLevel.MEDIUM
+    return ImpactLevel.LOW
+
+
+def enrich_injuries_with_player_stats(
+    injuries: list[Injury],
+    teams: list[Team],
+    player_stats_data: PlayerStatsLeagueData | Sequence[PlayerSeasonStats] | None,
+    *,
+    resolver: TeamAliasResolver | None = None,
+) -> tuple[list[Injury], int]:
+    """Sakat/cezalı oyuncuları aynı takımdaki sezon istatistikleriyle eşleştirip katkı paylarını yazar."""
+    if not injuries or player_stats_data is None:
+        return injuries, 0
+
+    players: Sequence[PlayerSeasonStats] = (
+        player_stats_data.players
+        if isinstance(player_stats_data, PlayerStatsLeagueData)
+        else player_stats_data
+    )
+    if not players:
+        return injuries, 0
+
+    alias = resolver or TeamAliasResolver(teams)
+    alias.register_teams(teams)
+    team_key_by_id: dict[int, str] = {
+        tm.id: alias.resolve_key(tm.name) for tm in teams if tm.id is not None
+    }
+
+    stats_by_team: dict[str, list[PlayerSeasonStats]] = {}
+    for ps in players:
+        tk = alias.resolve_key(ps.team_name)
+        if tk:
+            stats_by_team.setdefault(tk, []).append(ps)
+
+    enriched: list[Injury] = []
+    matched_count = 0
+    for inj in injuries:
+        tk = team_key_by_id.get(inj.team_id, "")
+        matched_stat = _find_best_player_stat_match(inj.player_name, stats_by_team.get(tk, ()))
+        if matched_stat is None:
+            enriched.append(inj)
+            continue
+        matched_count += 1
+        enriched.append(
+            inj.model_copy(
+                update={
+                    "minutes_share": round(matched_stat.minute_share, 4),
+                    "goals": matched_stat.goals,
+                    "assists": matched_stat.assists,
+                    "goal_contribution_share": round(matched_stat.goal_contribution_share, 4),
+                    "importance_score": round(matched_stat.importance_score, 4),
+                    "player_role_label": matched_stat.role_label,
+                    "impact_level": _importance_to_impact_level(matched_stat.importance_score),
+                }
+            )
+        )
+    return enriched, matched_count
 
 
 def cross_validate_injuries(
