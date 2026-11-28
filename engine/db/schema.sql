@@ -109,6 +109,41 @@ CREATE TABLE IF NOT EXISTS team_analyses (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- -----------------------------------------------------------------------------
+-- 7. predictions_history: Değişmez maç-öncesi tahmin defteri (append-only)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS predictions_history (
+    id BIGSERIAL PRIMARY KEY,
+    match_id INT NULL REFERENCES matches(id) ON DELETE SET NULL ON UPDATE CASCADE,
+    match_key VARCHAR(255) NOT NULL,
+    league_id VARCHAR(50) NOT NULL REFERENCES leagues(id) ON DELETE CASCADE ON UPDATE CASCADE,
+    season VARCHAR(20) NOT NULL,
+    round INT NOT NULL CHECK (round > 0),
+    home_team_name VARCHAR(150) NOT NULL,
+    away_team_name VARCHAR(150) NOT NULL,
+    kickoff_utc TIMESTAMPTZ NOT NULL,
+    model_version VARCHAR(64) NOT NULL DEFAULT 'dc_mle_v4_pure',
+    frozen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    params_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+    predicted_home_score INT NOT NULL CHECK (predicted_home_score >= 0),
+    predicted_away_score INT NOT NULL CHECK (predicted_away_score >= 0),
+    predicted_ht_home_score INT NOT NULL DEFAULT 0 CHECK (predicted_ht_home_score >= 0),
+    predicted_ht_away_score INT NOT NULL DEFAULT 0 CHECK (predicted_ht_away_score >= 0),
+    ht_ft_prediction VARCHAR(8) NOT NULL,
+    all_ht_ft_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    top_scores_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    confidence_rate FLOAT NOT NULL CHECK (confidence_rate >= 0),
+    p_home FLOAT NOT NULL CHECK (p_home >= 0 AND p_home <= 1),
+    p_draw FLOAT NOT NULL CHECK (p_draw >= 0 AND p_draw <= 1),
+    p_away FLOAT NOT NULL CHECK (p_away >= 0 AND p_away <= 1),
+    p_over25 FLOAT NOT NULL CHECK (p_over25 >= 0 AND p_over25 <= 1),
+    p_under25 FLOAT NOT NULL CHECK (p_under25 >= 0 AND p_under25 <= 1),
+    p_btts_yes FLOAT NOT NULL CHECK (p_btts_yes >= 0 AND p_btts_yes <= 1),
+    p_btts_no FLOAT NOT NULL CHECK (p_btts_no >= 0 AND p_btts_no <= 1),
+    market_comparison JSONB NULL,
+    CONSTRAINT uq_predictions_history_match_model UNIQUE (match_key, model_version)
+);
+
 -- =============================================================================
 -- İNDEKSLER
 -- =============================================================================
@@ -126,6 +161,9 @@ CREATE INDEX IF NOT EXISTS idx_injuries_impact_level ON injuries(impact_level);
 
 CREATE INDEX IF NOT EXISTS idx_predictions_updated_at ON predictions(updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_team_analyses_updated_at ON team_analyses(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_predictions_history_league_kickoff ON predictions_history(league_id, kickoff_utc DESC);
+CREATE INDEX IF NOT EXISTS idx_predictions_history_match_id ON predictions_history(match_id);
+CREATE INDEX IF NOT EXISTS idx_predictions_history_frozen_at ON predictions_history(frozen_at DESC);
 
 -- =============================================================================
 -- ZAMAN DAMGASI TETİKLEYİCİLERİ (UPDATED_AT TRIGGERS)
@@ -193,6 +231,11 @@ CREATE POLICY public_read_predictions ON predictions
 ALTER TABLE team_analyses ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS public_read_team_analyses ON team_analyses;
 CREATE POLICY public_read_team_analyses ON team_analyses
+    FOR SELECT USING (true);
+
+ALTER TABLE predictions_history ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS public_read_predictions_history ON predictions_history;
+CREATE POLICY public_read_predictions_history ON predictions_history
     FOR SELECT USING (true);
 
 -- =============================================================================

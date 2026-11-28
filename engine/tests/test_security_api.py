@@ -190,6 +190,7 @@ class SecurityAndObservabilityTests(unittest.TestCase):
             "injuries",
             "predictions",
             "team_analyses",
+            "predictions_history",
         )
         for tbl in expected_tables:
             self.assertRegex(

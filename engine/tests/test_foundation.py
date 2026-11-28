@@ -28,6 +28,7 @@ from engine.models.schemas import (
     MatchStatus,
     PlayerPosition,
     Prediction,
+    PredictionHistory,
     ScoreProbability,
     Team,
     TeamAnalysis,
@@ -83,6 +84,7 @@ class FoundationVerificationTests(unittest.TestCase):
             "injuries": Injury,
             "predictions": Prediction,
             "team_analyses": TeamAnalysis,
+            "predictions_history": PredictionHistory,
         }
 
         self.assertEqual(set(sql_tables.keys()), set(model_map.keys()))

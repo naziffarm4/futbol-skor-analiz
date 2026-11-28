@@ -1,0 +1,1044 @@
+import 'package:flutter/material.dart';
+
+import '../config/constants.dart';
+import '../config/theme.dart';
+import '../models/league_model.dart';
+import '../models/track_record_model.dart';
+
+class TrackRecordScreen extends StatelessWidget {
+  final TrackRecordModel trackRecord;
+  final bool isOfflineCache;
+
+  const TrackRecordScreen({
+    super.key,
+    required this.trackRecord,
+    this.isOfflineCache = false,
+  });
+
+  static String _fmtPct(double? rate) {
+    if (rate == null || !rate.isFinite) return '-';
+    return '%${(rate * 100).toStringAsFixed(1)}';
+  }
+
+  static String _fmtDec(double? val, [int digits = 4]) {
+    if (val == null || !val.isFinite) return '-';
+    return val.toStringAsFixed(digits);
+  }
+
+  static String _fmtSignedDec(double? val, [int digits = 4]) {
+    if (val == null || !val.isFinite) return '-';
+    final prefix = val > 0 ? '+' : '';
+    return '$prefix${val.toStringAsFixed(digits)}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final supported = AppConstants.supportedLeagues;
+    final flagsById = <String, String>{
+      for (final l in supported) l.id: l.flag,
+    };
+
+    return Scaffold(
+      appBar: AppBar(
+        titleSpacing: 12,
+        title: const Text(
+          'Canlı Performans Karnesi',
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
+      body: SingleChildScrollView(
+        key: const ValueKey('track_record_scroll'),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildSummaryCard(),
+            const SizedBox(height: 16),
+            if (trackRecord.settledCount == 0)
+              _buildEmptyStateCard(supported)
+            else ...[
+              _buildMetricsCard(),
+              if (trackRecord.vsMarketMetrics.matchesCount > 0) ...[
+                const SizedBox(height: 16),
+                _buildVsMarketCard(),
+              ],
+              const SizedBox(height: 16),
+              _buildLeaguesCard(supported),
+              if (trackRecord.recentSettled.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                _buildRecentSettledCard(flagsById),
+              ],
+            ],
+            const SizedBox(height: 20),
+            const Text(
+              AppConstants.statisticalDisclaimer,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: AppColors.textMuted,
+                fontSize: 11.5,
+                height: 1.4,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSummaryCard() {
+    final updatedText = AppConstants.formatShortTimestampTr(
+      trackRecord.generatedAt,
+    );
+
+    return Container(
+      key: const ValueKey('track_record_summary_card'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              _BadgePill(
+                icon: Icons.auto_awesome_rounded,
+                label: 'Saf Model • ${trackRecord.modelVersion}',
+                color: AppColors.neonGreen,
+              ),
+              const _BadgePill(
+                icon: Icons.verified_user_rounded,
+                label: 'Maç Öncesi Dondurulmuş Defter',
+                color: AppColors.neonBlue,
+              ),
+              if (isOfflineCache)
+                const _BadgePill(
+                  icon: Icons.offline_pin_rounded,
+                  label: 'Çevrimdışı Önbellek',
+                  color: AppColors.neonOrange,
+                ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: _SummaryStatBox(
+                  title: 'Dondurulmuş Bekleyen',
+                  value: '${trackRecord.pendingCount}',
+                  unit: 'maç',
+                  accentColor: AppColors.neonBlue,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _SummaryStatBox(
+                  title: 'Sonuçlanan Canlı',
+                  value: '${trackRecord.settledCount}',
+                  unit: 'maç',
+                  accentColor: AppColors.neonGreen,
+                ),
+              ),
+            ],
+          ),
+          if (updatedText.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              'Son karne güncellemesi: $updatedText',
+              style: const TextStyle(
+                color: AppColors.textMuted,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyStateCard(List<LeagueModel> supported) {
+    final hasPending = trackRecord.pendingCount > 0;
+    final message = hasPending
+        ? '${trackRecord.pendingCount} maçın tahmini maç başlamadan önce değiştirilemez şekilde donduruldu; maçlar tamamlandıkça canlı isabet ve RPS karnesi burada otomatik oluşacak.'
+        : 'Henüz dondurulmuş veya sonuçlanmış maç bulunmuyor; ilk bülten güncellendiğinde tahminler maç öncesi dondurulacak.';
+
+    return Container(
+      key: const ValueKey('track_record_empty_state_card'),
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: AppColors.neonBlue.withValues(alpha: 0.35),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: AppColors.neonBlue.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(
+                  Icons.lock_clock_rounded,
+                  size: 22,
+                  color: AppColors.neonBlue,
+                ),
+              ),
+              const SizedBox(width: 12),
+              const Expanded(
+                child: Text(
+                  'Prospektif Kanıt Döngüsü Aktif',
+                  style: TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Text(
+            message,
+            style: const TextStyle(
+              color: AppColors.textSecondary,
+              fontSize: 13,
+              height: 1.45,
+            ),
+          ),
+          if (trackRecord.byLeague.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            const Divider(height: 1, color: AppColors.border),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final league in supported)
+                  if (trackRecord.byLeague.containsKey(league.id))
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.cardElevated,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: AppColors.border),
+                      ),
+                      child: Text(
+                        '${league.flag} ${league.name}: ${trackRecord.byLeague[league.id]!.pendingCount} bekleyen',
+                        style: const TextStyle(
+                          color: AppColors.textPrimary,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildMetricsCard() {
+    final m = trackRecord.overallMetrics;
+    final hasHt = m.htMatchesCount > 0;
+    final htTop1Val = hasHt && m.hitHtFtTop1Rate != null
+        ? _fmtPct(m.hitHtFtTop1Rate)
+        : 'İY Bekleniyor';
+    final htTop1Sub = hasHt
+        ? '${m.hitHtFtTop1Count}/${m.htMatchesCount} İY verili maç'
+        : 'İlk yarı skoru bekleniyor';
+    final htTop3Val = hasHt && m.hitHtFtTop3Rate != null
+        ? _fmtPct(m.hitHtFtTop3Rate)
+        : 'İY Bekleniyor';
+    final htTop3Sub = hasHt
+        ? '${m.hitHtFtTop3Count}/${m.htMatchesCount} • LL ${_fmtDec(m.logLossHtFt, 2)}'
+        : 'İlk yarı skoru bekleniyor';
+
+    return Container(
+      key: const ValueKey('track_record_metrics_card'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.analytics_rounded,
+                size: 18,
+                color: AppColors.neonGreen,
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Canlı İsabet ve Kalibrasyon',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Text(
+                '${m.matchesCount} maç',
+                style: const TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(
+                child: _MetricTile(
+                  label: '1X2 İsabet',
+                  value: _fmtPct(m.hit1x2Rate),
+                  subtitle: '${m.hit1x2Count}/${m.matchesCount} maç',
+                  valueColor: AppColors.neonGreen,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _MetricTile(
+                  label: '1X2 RPS',
+                  value: _fmtDec(m.rps1x2),
+                  subtitle:
+                      'Brier ${_fmtDec(m.brier1x2, 3)} • LL ${_fmtDec(m.logLoss1x2, 2)}',
+                  valueColor: AppColors.neonBlue,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _MetricTile(
+                  label: '2.5 Üst/Alt İsabet',
+                  value: _fmtPct(m.hitOver25Rate),
+                  subtitle:
+                      '${m.hitOver25Count}/${m.matchesCount} • Brier ${_fmtDec(m.brierOver25, 3)}',
+                  valueColor: AppColors.textPrimary,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _MetricTile(
+                  label: 'KG Var/Yok',
+                  value: _fmtPct(m.hitBttsRate),
+                  subtitle: '${m.hitBttsCount}/${m.matchesCount} maç',
+                  valueColor: AppColors.textPrimary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _MetricTile(
+                  label: "9'lu İY/MS Top-1",
+                  value: htTop1Val,
+                  subtitle: htTop1Sub,
+                  valueColor:
+                      hasHt ? AppColors.neonGreen : AppColors.textSecondary,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _MetricTile(
+                  label: "9'lu İY/MS Top-3",
+                  value: htTop3Val,
+                  subtitle: htTop3Sub,
+                  valueColor:
+                      hasHt ? AppColors.neonBlue : AppColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          _MetricTile(
+            label: 'Tam Skor İsabeti',
+            value: _fmtPct(m.exactScoreRate),
+            subtitle: '${m.exactScoreCount}/${m.matchesCount} tam skor',
+            valueColor: AppColors.neonOrange,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVsMarketCard() {
+    final vm = trackRecord.vsMarketMetrics;
+    final modelBeatsOrTies = vm.modelRps1x2 != null &&
+        vm.marketRps1x2 != null &&
+        vm.modelRps1x2! <= vm.marketRps1x2!;
+    final highlightColor =
+        modelBeatsOrTies ? AppColors.neonGreen : AppColors.neonOrange;
+
+    return Container(
+      key: const ValueKey('track_record_vs_market_card'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: highlightColor.withValues(alpha: 0.4),
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.compare_arrows_rounded,
+                size: 18,
+                color: AppColors.neonBlue,
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Saf Model vs Piyasa',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: highlightColor.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                '${vm.matchesCount} ortak maç • ΔRPS ${_fmtSignedDec(vm.rpsDelta)}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: highlightColor,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: _MetricTile(
+                  label: 'Saf Model RPS',
+                  value: _fmtDec(vm.modelRps1x2),
+                  subtitle:
+                      '1X2 ${_fmtPct(vm.modelHit1x2Rate)} • LL ${_fmtDec(vm.modelLogLoss1x2, 3)}',
+                  valueColor: highlightColor,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: _MetricTile(
+                  label: 'Piyasa RPS',
+                  value: _fmtDec(vm.marketRps1x2),
+                  subtitle:
+                      '1X2 ${_fmtPct(vm.marketHit1x2Rate)} • LL ${_fmtDec(vm.marketLogLoss1x2, 3)}',
+                  valueColor: AppColors.textPrimary,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLeaguesCard(List<LeagueModel> supported) {
+    return Container(
+      key: const ValueKey('track_record_leagues_card'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Row(
+            children: [
+              Icon(
+                Icons.emoji_events_rounded,
+                size: 18,
+                color: AppColors.neonOrange,
+              ),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Lig Bazlı Performans Özeti',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          for (var i = 0; i < supported.length; i++) ...[
+            if (i > 0)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 10),
+                child: Divider(height: 1, color: AppColors.border),
+              ),
+            _buildLeagueRow(supported[i]),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLeagueRow(LeagueModel league) {
+    final lm =
+        trackRecord.byLeague[league.id] ?? const TrackRecordMetrics.empty();
+    final hasSettled = lm.matchesCount > 0;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          '${league.flag} ${lm.leagueName.isNotEmpty ? lm.leagueName : league.name}',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            color: AppColors.textPrimary,
+            fontSize: 13.5,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 10,
+          runSpacing: 4,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              'Bekleyen: ${lm.pendingCount} • Sonuçlanan: ${lm.matchesCount}',
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 12,
+              ),
+            ),
+            if (hasSettled)
+              Text(
+                '1X2 ${_fmtPct(lm.hit1x2Rate)} • RPS ${_fmtDec(lm.rps1x2)}',
+                style: const TextStyle(
+                  color: AppColors.neonGreen,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              )
+            else
+              const Text(
+                'Beklemede',
+                style: TextStyle(
+                  color: AppColors.textMuted,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildRecentSettledCard(Map<String, String> flagsById) {
+    return Container(
+      key: const ValueKey('track_record_recent_list'),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.card,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Row(
+            children: [
+              Icon(
+                Icons.history_rounded,
+                size: 18,
+                color: AppColors.neonBlue,
+              ),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Son Sonuçlanan Maçlar',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          for (var i = 0; i < trackRecord.recentSettled.length; i++) ...[
+            if (i > 0) const SizedBox(height: 12),
+            _SettledMatchTile(
+              item: trackRecord.recentSettled[i],
+              flag: flagsById[trackRecord.recentSettled[i].leagueId] ?? '',
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _BadgePill extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+
+  const _BadgePill({
+    required this.icon,
+    required this.label,
+    required this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13, color: color),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              label,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: color,
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SummaryStatBox extends StatelessWidget {
+  final String title;
+  final String value;
+  final String unit;
+  final Color accentColor;
+
+  const _SummaryStatBox({
+    required this.title,
+    required this.value,
+    required this.unit,
+    required this.accentColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.cardElevated,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: AppColors.textSecondary,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.baseline,
+            textBaseline: TextBaseline.alphabetic,
+            children: [
+              Flexible(
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: accentColor,
+                    fontSize: 22,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                unit,
+                style: const TextStyle(
+                  color: AppColors.textMuted,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MetricTile extends StatelessWidget {
+  final String label;
+  final String value;
+  final String subtitle;
+  final Color valueColor;
+
+  const _MetricTile({
+    required this.label,
+    required this.value,
+    required this.subtitle,
+    required this.valueColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.cardElevated,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: AppColors.textSecondary,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 5),
+          Text(
+            value,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: valueColor,
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            subtitle,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: AppColors.textMuted,
+              fontSize: 11,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SettledMatchTile extends StatelessWidget {
+  final SettledMatchItem item;
+  final String flag;
+
+  const _SettledMatchTile({
+    required this.item,
+    required this.flag,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final kickoffText = AppConstants.formatShortTimestampTr(
+      item.kickoffDateTime,
+    );
+    final leagueLabel = [
+      if (flag.isNotEmpty) flag,
+      if (item.leagueName.isNotEmpty) item.leagueName else item.leagueId,
+    ].join(' ');
+    final roundPart = item.round > 0 ? ' • ${item.round}. Hafta' : '';
+
+    final actualSub = item.actualHtFt != null
+        ? '1X2: ${item.actual1x2} • İY/MS: ${item.actualHtFt}'
+        : '1X2: ${item.actual1x2}';
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.cardElevated,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '$leagueLabel$roundPart',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (kickoffText.isNotEmpty) ...[
+                const SizedBox(width: 8),
+                Text(
+                  kickoffText,
+                  style: const TextStyle(
+                    color: AppColors.textMuted,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '${item.homeTeam} vs ${item.awayTeam}',
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: AppColors.textPrimary,
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Tahmin: ${item.predictedScore}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: AppColors.neonBlue,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        '1X2: ${item.predicted1x2} • İY/MS: ${item.predictedHtFt}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: AppColors.textSecondary,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Gerçek: ${item.actualScore}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: AppColors.textPrimary,
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        actualSub,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: AppColors.textSecondary,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              if (item.hit1x2 != null)
+                _HitChip(
+                  label: item.hit1x2! ? '✓ 1X2' : '✗ 1X2',
+                  hit: item.hit1x2!,
+                ),
+              if (item.hitOver25 != null)
+                _HitChip(
+                  label: item.hitOver25! ? '✓ 2.5 Üst/Alt' : '✗ 2.5 Üst/Alt',
+                  hit: item.hitOver25!,
+                ),
+              if (item.hitHtFtTop1 != null)
+                _HitChip(
+                  label: item.hitHtFtTop1!
+                      ? '✓ İY/MS Top-1'
+                      : (item.hitHtFtTop3 == true
+                          ? '✓ İY/MS Top-3'
+                          : '✗ İY/MS'),
+                  hit: item.hitHtFtTop1! || item.hitHtFtTop3 == true,
+                ),
+              if (item.hitExactScore == true)
+                const _HitChip(label: '✓ Tam Skor', hit: true),
+              if (item.rps1x2 != null)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.neonBlue.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    'RPS ${item.rps1x2!.toStringAsFixed(4)}',
+                    style: const TextStyle(
+                      color: AppColors.neonBlue,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _HitChip extends StatelessWidget {
+  final String label;
+  final bool hit;
+
+  const _HitChip({
+    required this.label,
+    required this.hit,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final color = hit ? AppColors.neonGreen : AppColors.coralRed;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: color,
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+}

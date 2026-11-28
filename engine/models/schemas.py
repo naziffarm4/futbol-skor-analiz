@@ -64,7 +64,7 @@ class DBModel(BaseModel):
     def to_db_payload(self) -> dict[str, Any]:
         """Supabase insert/upsert işlemleri için None değerli otomatik alanları ve SQL dışı alanları ayıklar."""
         data = self.model_dump(mode="json")
-        for auto_field in ("id", "created_at", "updated_at"):
+        for auto_field in ("id", "created_at", "updated_at", "frozen_at"):
             if auto_field in data and data[auto_field] is None:
                 del data[auto_field]
         for extra_field in self._non_db_fields:
@@ -92,6 +92,8 @@ class Team(DBModel):
 
 
 class Match(DBModel):
+    _non_db_fields: ClassVar[tuple[str, ...]] = ("ht_home_score", "ht_away_score")
+
     id: int | None = None
     league_id: LeagueId
     home_team_id: int = Field(..., gt=0)
@@ -101,6 +103,8 @@ class Match(DBModel):
     status: MatchStatus = MatchStatus.SCHEDULED
     home_score: int | None = Field(default=None, ge=0)
     away_score: int | None = Field(default=None, ge=0)
+    ht_home_score: int | None = Field(default=None, ge=0)
+    ht_away_score: int | None = Field(default=None, ge=0)
     created_at: datetime | None = None
     updated_at: datetime | None = None
 
@@ -259,3 +263,35 @@ class TeamAnalysis(DBModel):
     away_defense_rating: float
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+
+class PredictionHistory(DBModel):
+    id: int | None = None
+    match_id: int | None = Field(default=None, gt=0)
+    match_key: str = Field(..., min_length=1, max_length=255)
+    league_id: LeagueId
+    season: str = Field(..., min_length=4, max_length=20)
+    round: int = Field(..., gt=0)
+    home_team_name: str = Field(..., min_length=1, max_length=150)
+    away_team_name: str = Field(..., min_length=1, max_length=150)
+    kickoff_utc: datetime
+    model_version: str = Field(default="dc_mle_v4_pure", min_length=1, max_length=64)
+    frozen_at: datetime | None = None
+    params_snapshot: dict[str, Any] = Field(default_factory=dict)
+    predicted_home_score: int = Field(..., ge=0)
+    predicted_away_score: int = Field(..., ge=0)
+    predicted_ht_home_score: int = Field(default=0, ge=0)
+    predicted_ht_away_score: int = Field(default=0, ge=0)
+    ht_ft_prediction: str = Field(default="X/X", max_length=8)
+    all_ht_ft_json: list[HtFtProbability] = Field(default_factory=list)
+    top_scores_json: list[ScoreProbability] = Field(default_factory=list)
+    confidence_rate: float = Field(..., ge=0.0)
+    p_home: float = Field(..., ge=0.0, le=1.0)
+    p_draw: float = Field(..., ge=0.0, le=1.0)
+    p_away: float = Field(..., ge=0.0, le=1.0)
+    p_over25: float = Field(..., ge=0.0, le=1.0)
+    p_under25: float = Field(..., ge=0.0, le=1.0)
+    p_btts_yes: float = Field(..., ge=0.0, le=1.0)
+    p_btts_no: float = Field(..., ge=0.0, le=1.0)
+    market_comparison: MarketComparison | None = None
+

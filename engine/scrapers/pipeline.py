@@ -1110,6 +1110,7 @@ class IngestionPipeline:
                 team_models,
                 espn_data=espn_data,
                 football_data=fd_data,
+                api_football_data=af_data,
                 resolver=resolver,
             )
 

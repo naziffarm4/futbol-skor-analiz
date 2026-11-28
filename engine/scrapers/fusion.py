@@ -802,9 +802,10 @@ def cross_validate_match_scores(
     *,
     espn_data: ESPNLeagueData | None = None,
     football_data: FootballDataLeagueData | None = None,
+    api_football_data: ApiFootballLeagueData | None = None,
     resolver: TeamAliasResolver | None = None,
 ) -> tuple[list[Match], int]:
-    """Tamamlanmış maç skorlarını ESPN/Football-Data ile doğrular ve eksik bitmiş skorları tamamlar."""
+    """Tamamlanmış maç skorlarını ESPN/Football-Data/API-Football ile doğrular ve İY/MS skorlarını tamamlar."""
     if not matches:
         return matches, 0
 
@@ -813,12 +814,15 @@ def cross_validate_match_scores(
     key_by_id = {tm.id: alias.resolve_key(tm.name) for tm in teams if tm.id is not None}
 
     finished_lookup: dict[tuple[str, str], tuple[int, int]] = {}
+    ht_lookup: dict[tuple[str, str], tuple[int, int]] = {}
     if football_data is not None:
         for fm in football_data.matches:
             hk = alias.resolve_key(fm.home_team)
             ak = alias.resolve_key(fm.away_team)
             if hk and ak:
                 finished_lookup[(hk, ak)] = (fm.fthg, fm.ftag)
+                if fm.hthg is not None and fm.htag is not None:
+                    ht_lookup[(hk, ak)] = (fm.hthg, fm.htag)
     if espn_data is not None:
         for ef in espn_data.fixtures:
             if ef.status == "FINISHED" and ef.home_score is not None and ef.away_score is not None:
@@ -826,8 +830,14 @@ def cross_validate_match_scores(
                 ak = alias.resolve_key(ef.away_team)
                 if hk and ak:
                     finished_lookup[(hk, ak)] = (ef.home_score, ef.away_score)
+    if api_football_data is not None:
+        for (raw_h, raw_a), ht_pair in api_football_data.ht_scores.items():
+            hk = alias.resolve_key(raw_h)
+            ak = alias.resolve_key(raw_a)
+            if hk and ak:
+                ht_lookup.setdefault((hk, ak), ht_pair)
 
-    if not finished_lookup:
+    if not finished_lookup and not ht_lookup:
         return matches, 0
 
     confirmed = 0
@@ -835,23 +845,37 @@ def cross_validate_match_scores(
     for m in matches:
         pair = (key_by_id.get(m.home_team_id, ""), key_by_id.get(m.away_team_id, ""))
         ext_score = finished_lookup.get(pair)
+        updated_m = m
         if ext_score is not None:
             if m.status == MatchStatus.FINISHED and (m.home_score, m.away_score) == ext_score:
                 confirmed += 1
-                out.append(m)
             elif m.status == MatchStatus.SCHEDULED and m.home_score is None:
                 confirmed += 1
-                out.append(
-                    m.model_copy(
-                        update={
-                            "status": MatchStatus.FINISHED,
-                            "home_score": ext_score[0],
-                            "away_score": ext_score[1],
-                        }
-                    )
+                updated_m = m.model_copy(
+                    update={
+                        "status": MatchStatus.FINISHED,
+                        "home_score": ext_score[0],
+                        "away_score": ext_score[1],
+                    }
                 )
-            else:
-                out.append(m)
-        else:
-            out.append(m)
+
+        if (
+            updated_m.status == MatchStatus.FINISHED
+            and updated_m.home_score is not None
+            and updated_m.away_score is not None
+        ):
+            ht_score = ht_lookup.get(pair)
+            if (
+                ht_score is not None
+                and 0 <= ht_score[0] <= updated_m.home_score
+                and 0 <= ht_score[1] <= updated_m.away_score
+                and (updated_m.ht_home_score, updated_m.ht_away_score) != ht_score
+            ):
+                updated_m = updated_m.model_copy(
+                    update={
+                        "ht_home_score": ht_score[0],
+                        "ht_away_score": ht_score[1],
+                    }
+                )
+        out.append(updated_m)
     return out, confirmed

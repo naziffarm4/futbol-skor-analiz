@@ -36,9 +36,11 @@ jobs:
 
       - name: Seed previous bulletin from GitHub Pages
         run: |
-          mkdir -p dist
-          PAGES_JSON="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/bulletin.json"
-          curl -fsSL --max-time 15 "$PAGES_JSON" -o dist/bulletin.json || rm -f dist/bulletin.json
+          mkdir -p dist/ledger engine/data/ledger_backup
+          PAGES_BASE="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}"
+          curl -fsSL --max-time 15 "$PAGES_BASE/bulletin.json" -o dist/bulletin.json || rm -f dist/bulletin.json
+          curl -fsSL --max-time 15 "$PAGES_BASE/ledger/predictions_ledger.jsonl" -o dist/ledger/predictions_ledger.jsonl || rm -f dist/ledger/predictions_ledger.jsonl
+          curl -fsSL --max-time 15 "$PAGES_BASE/ledger/settled_results.jsonl" -o dist/ledger/settled_results.jsonl || rm -f dist/ledger/settled_results.jsonl
 
       - name: Restore and save API cache and quota budget
         uses: actions/cache@v4
@@ -46,15 +48,39 @@ jobs:
           path: |
             engine/data/api_cache
             engine/data/quota_budget.json
+            engine/data/ledger_backup
           key: bulletin-api-quota-${{ github.run_id }}
           restore-keys: |
             bulletin-api-quota-
+
+      - name: Merge Pages ledger seed with Actions cache backup
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from engine.ledger import merge_jsonl_records
+
+          merge_jsonl_records(
+              Path("dist/ledger/predictions_ledger.jsonl"),
+              Path("engine/data/ledger_backup/predictions_ledger.jsonl"),
+              key_fields=("match_key", "model_version"),
+              sort_field="frozen_at",
+          )
+          merge_jsonl_records(
+              Path("dist/ledger/settled_results.jsonl"),
+              Path("engine/data/ledger_backup/settled_results.jsonl"),
+              key_fields=("match_key", "model_version"),
+              sort_field="settled_at",
+          )
+          PY
 
       - name: Export weekly football bulletin
         env:
           API_FOOTBALL_KEY: ${{ secrets.API_FOOTBALL_KEY }}
           THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
-        run: python -m engine.cli --export-bulletin dist/bulletin.json
+        run: |
+          python -m engine.cli --export-bulletin dist/bulletin.json --ledger-dir dist/ledger
+          mkdir -p engine/data/ledger_backup
+          cp -f dist/ledger/*.jsonl engine/data/ledger_backup/ 2>/dev/null || true
 
       - name: Validate bulletin.json and generate static Pages site
         run: |
@@ -77,11 +103,27 @@ jobs:
               "generated_at",
               "total_played_matches",
               "leagues_meta",
+              "track_record",
               "leagues",
           }
           missing = required_keys - data.keys()
           if missing:
               raise SystemExit(f"HATA: Eksik bulten alanlari: {sorted(missing)}")
+
+          track_record_path = dist_dir / "track_record.json"
+          ledger_file_path = dist_dir / "ledger" / "predictions_ledger.jsonl"
+          if not track_record_path.is_file():
+              raise SystemExit("HATA: dist/track_record.json bulunamadi.")
+          if not ledger_file_path.is_file():
+              raise SystemExit("HATA: dist/ledger/predictions_ledger.jsonl bulunamadi.")
+
+          track_record = data.get("track_record")
+          if not isinstance(track_record, dict):
+              raise SystemExit("HATA: bulletin.track_record sozluk olmali.")
+          pending_count = int(track_record.get("pending_count", 0))
+          settled_count = int(track_record.get("settled_count", 0))
+          if pending_count + settled_count <= 0:
+              raise SystemExit("HATA: track_record pending_count + settled_count > 0 olmali.")
 
           leagues = data.get("leagues")
           total_matches = int(data.get("total_matches", 0))
@@ -151,8 +193,10 @@ jobs:
               "    .card h2 { margin: 0 0 4px; font-size: 1.05rem; color: #f1f5f9; }",
               "    .sub { margin: 0 0 10px; font-size: 0.85rem; color: #94a3b8; }",
               "    .metrics { display: flex; flex-wrap: wrap; gap: 10px; font-size: 0.85rem; color: #cbd5e1; }",
-              "    a.btn { display: inline-block; background: #0284c7; color: #ffffff; text-decoration: none; font-weight: 600; padding: 10px 18px; border-radius: 8px; }",
+              "    a.btn { display: inline-block; background: #0284c7; color: #ffffff; text-decoration: none; font-weight: 600; padding: 10px 18px; border-radius: 8px; margin-right: 10px; margin-bottom: 8px; }",
               "    a.btn:hover { background: #0369a1; }",
+              "    a.btn-sec { background: #1e293b; border: 1px solid #334155; }",
+              "    a.btn-sec:hover { background: #334155; }",
               "  </style>",
               "</head>",
               "<body>",
@@ -167,11 +211,13 @@ jobs:
               '    <section class="stats">',
               f'      <div class="stat">Haftalık Tahmin Maçı<b>{total_matches}</b></div>',
               f'      <div class="stat">Analiz Edilen Oynanmış Maç<b>{int(data.get("total_played_matches", 0))}</b></div>',
+              f'      <div class="stat">Dondurulmuş / Sonuçlanan Tahmin<b>{pending_count} / {settled_count}</b></div>',
               f'      <div class="stat">Aktif Sakat / Eksik Oyuncu<b>{int(data.get("total_injuries", 0))}</b></div>',
               f'      <div class="stat">Aktif Veri Kaynağı<b>{sources_count}/{sources_total}</b></div>',
               "    </section>",
               f'    <section class="grid">{cards_html}</section>',
               '    <a class="btn" href="./bulletin.json">Canlı JSON Bültenini Aç (./bulletin.json)</a>',
+              '    <a class="btn btn-sec" href="./track_record.json">Canlı Performans Karnesi (./track_record.json)</a>',
               "  </main>",
               "</body>",
               "</html>",

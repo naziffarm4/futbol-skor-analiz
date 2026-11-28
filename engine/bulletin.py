@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from engine.config import DEFAULT_SEASON, LEAGUES, PROJECT_ROOT, LeagueId
+from engine.evaluator import build_track_record, save_track_record, settle_finished_matches
+from engine.ledger import freeze_bulletin_predictions
 from engine.models.schemas import Injury, League, Match, MatchStatus, Team
 from engine.predictors.poisson import predict_score_distribution
 from engine.predictors.service import MatchPredictionBundle, select_next_round
@@ -510,6 +512,12 @@ def build_bulletin_payload(
     total_injuries = sum(int(lg["injuries_count"]) for lg in leagues_out)
     total_played_matches = sum(int(lg.get("played_matches_count", 0)) for lg in leagues_out)
     season = str(leagues_out[0]["season"]) if leagues_out else DEFAULT_SEASON
+    existing_tr = (
+        copy.deepcopy(existing_bulletin["track_record"])
+        if isinstance(existing_bulletin, dict)
+        and isinstance(existing_bulletin.get("track_record"), dict)
+        else build_track_record([], [])
+    )
 
     return {
         "data_source": _format_data_source_label(sources_used),
@@ -523,6 +531,7 @@ def build_bulletin_payload(
         "total_injuries": total_injuries,
         "total_played_matches": total_played_matches,
         "leagues_meta": _build_leagues_meta(leagues_out),
+        "track_record": existing_tr,
         "leagues": leagues_out,
     }
 
@@ -605,6 +614,8 @@ def load_bulletin_from_disk(*, cache_path: Path | None = None) -> dict[str, Any]
         )
     if not isinstance(raw.get("leagues_meta"), list):
         raw["leagues_meta"] = _build_leagues_meta(raw["leagues"])
+    if not isinstance(raw.get("track_record"), dict):
+        raw["track_record"] = build_track_record([], [])
 
     if target == BULLETIN_CACHE_PATH:
         _memory_cache = raw
@@ -633,13 +644,53 @@ def update_bulletin_cache(
     return bulletin
 
 
-def export_bulletin_file(cycle: CycleResult, output_path: Path) -> dict[str, Any]:
-    """CycleResult çıktısını önceki bültenle birleştirip hedef JSON dosyasına atomik yazar."""
+def export_bulletin_file(
+    cycle: CycleResult,
+    output_path: Path,
+    *,
+    ledger_dir: Path | None = None,
+    track_record_path: Path | None = None,
+) -> dict[str, Any]:
+    """CycleResult çıktısını önceki bültenle birleştirip defter + karne + bülteni atomik yazar."""
     target = Path(output_path)
     existing = load_bulletin_from_disk(cache_path=target)
     if existing is None and target.resolve() != BULLETIN_CACHE_PATH.resolve():
         existing = load_bulletin_from_disk(cache_path=BULLETIN_CACHE_PATH)
     bulletin = build_bulletin_payload(cycle, existing_bulletin=existing)
+
+    effective_ledger_dir = Path(ledger_dir) if ledger_dir is not None else (target.parent / "ledger")
+    effective_track_path = (
+        Path(track_record_path)
+        if track_record_path is not None
+        else (target.parent / "track_record.json")
+    )
+
     if int(bulletin.get("total_matches", 0)) > 0:
+        ledger_records = freeze_bulletin_predictions(
+            bulletin,
+            effective_ledger_dir / "predictions_ledger.jsonl",
+        )
+        finished_matches = [
+            m for m in cycle.ingestion.matches if m.status == MatchStatus.FINISHED
+        ]
+        teams_by_id = {t.id: t.name for t in cycle.ingestion.teams if t.id is not None}
+        season_by_league: dict[str, str] = {
+            str(lg["id"]): str(lg["season"])
+            for lg in bulletin.get("leagues", ())
+            if isinstance(lg, Mapping) and lg.get("id") and lg.get("season")
+        }
+        for lg_model in cycle.ingestion.leagues:
+            season_by_league[lg_model.id.value] = lg_model.season
+
+        settled_records = settle_finished_matches(
+            ledger_records,
+            finished_matches,
+            effective_ledger_dir / "settled_results.jsonl",
+            teams_by_id=teams_by_id,
+            season_by_league=season_by_league,
+        )
+        track_record = build_track_record(ledger_records, settled_records)
+        bulletin["track_record"] = track_record
+        save_track_record(track_record, effective_track_path)
         save_bulletin_to_disk(bulletin, cache_path=target)
     return bulletin

@@ -8,6 +8,7 @@ import '../services/bulletin_api_service.dart';
 import '../widgets/data_transparency_banner.dart';
 import '../widgets/match_card.dart';
 import 'match_detail_screen.dart';
+import 'track_record_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   final BulletinApiService? service;
@@ -79,6 +80,17 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  void _openTrackRecord(BulletinData bulletin) {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TrackRecordScreen(
+          trackRecord: bulletin.trackRecord,
+          isOfflineCache: bulletin.isOfflineCache,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final leagues = AppConstants.supportedLeagues;
@@ -88,15 +100,55 @@ class _HomeScreenState extends State<HomeScreen> {
       length: leagues.length,
       child: Scaffold(
         appBar: AppBar(
+          titleSpacing: 12,
           title: const Text(
             AppConstants.appTitle,
             overflow: TextOverflow.ellipsis,
           ),
           actions: [
-            if (bulletin != null && !_hasError)
+            if (bulletin != null && !_hasError) ...[
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: Material(
+                    color: AppColors.neonBlue.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(12),
+                    child: InkWell(
+                      key: const ValueKey('open_track_record_button'),
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: () => _openTrackRecord(bulletin),
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 4,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.insights_rounded,
+                              size: 14,
+                              color: AppColors.neonBlue,
+                            ),
+                            SizedBox(width: 4),
+                            Text(
+                              'Karne',
+                              style: TextStyle(
+                                color: AppColors.neonBlue,
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
               Center(
                 child: Container(
-                  margin: const EdgeInsets.only(right: 4),
+                  margin: const EdgeInsets.only(right: 2),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 8,
                     vertical: 4,
@@ -120,7 +172,9 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                 ),
               ),
+            ],
             IconButton(
+              visualDensity: VisualDensity.compact,
               tooltip: 'Bülteni Yenile',
               onPressed: _isLoading ? null : _loadBulletin,
               icon: _isLoading

@@ -1,0 +1,610 @@
+"""Prospektif (ileri-yönlü) maç sonuçlandırma ve canlı performans karnesi (track_record.json) modülü."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import tempfile
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from engine.backtest.metrics import (
+    binary_brier_score,
+    is_1x2_hit,
+    multiclass_brier_score,
+    multiclass_log_loss,
+    ranked_probability_score,
+)
+from engine.config import DEFAULT_SEASON, LEAGUES
+from engine.ledger import (
+    CURRENT_MODEL_VERSION,
+    DEFAULT_PARAMS_SNAPSHOT,
+    canonical_match_key,
+    canonical_team_slug,
+    load_ledger_records,
+    parse_utc_datetime,
+)
+from engine.models.schemas import Match, MatchStatus
+
+_LEAGUE_NAMES: dict[str, str] = {lid.value: meta.name for lid, meta in LEAGUES.items()}
+_CANONICAL_LEAGUE_ORDER: tuple[str, ...] = tuple(lid.value for lid in LEAGUES)
+_MAX_FALLBACK_DATE_SHIFT_DAYS = 4
+_RECENT_SETTLED_LIMIT = 15
+
+
+@dataclass(frozen=True, slots=True)
+class _FinishedFixture:
+    match_key: str
+    league_id: str
+    season: str
+    canon_home: str
+    canon_away: str
+    kickoff_dt: datetime
+    home_score: int
+    away_score: int
+    ht_home_score: int | None
+    ht_away_score: int | None
+
+
+def _outcome_code(home_goals: int, away_goals: int) -> str:
+    if home_goals > away_goals:
+        return "1"
+    if home_goals == away_goals:
+        return "X"
+    return "2"
+
+
+def _predicted_1x2_code(p_home: float, p_draw: float, p_away: float) -> str:
+    best_code = "1"
+    best_prob = p_home
+    if p_draw > best_prob:
+        best_code = "X"
+        best_prob = p_draw
+    if p_away > best_prob:
+        best_code = "2"
+    return best_code
+
+
+def _extract_name(raw: Any) -> str:
+    if isinstance(raw, Mapping):
+        return str(raw.get("name") or "").strip()
+    return str(raw or "").strip()
+
+
+def _normalize_finished_matches(
+    finished_matches: Sequence[Any],
+    *,
+    teams_by_id: Mapping[int, str] | None = None,
+    season_by_league: Mapping[str, str] | None = None,
+) -> list[_FinishedFixture]:
+    items: list[_FinishedFixture] = []
+    team_map = teams_by_id or {}
+    season_map = season_by_league or {}
+
+    for raw in finished_matches:
+        if isinstance(raw, Match):
+            if raw.status != MatchStatus.FINISHED or raw.home_score is None or raw.away_score is None:
+                continue
+            league_id = raw.league_id.value
+            season = str(season_map.get(league_id) or DEFAULT_SEASON).strip()
+            home_name = str(team_map.get(raw.home_team_id, "")).strip()
+            away_name = str(team_map.get(raw.away_team_id, "")).strip()
+            if not home_name or not away_name:
+                continue
+            kickoff_dt = parse_utc_datetime(raw.match_date)
+            hs = int(raw.home_score)
+            as_ = int(raw.away_score)
+            hth = raw.ht_home_score
+            hta = raw.ht_away_score
+        elif isinstance(raw, Mapping):
+            status = str(raw.get("status", "FINISHED")).strip().upper()
+            if status != "FINISHED":
+                continue
+            if raw.get("home_score") is None or raw.get("away_score") is None:
+                continue
+            league_id = str(raw.get("league_id", "")).strip()
+            season = str(
+                raw.get("season") or season_map.get(league_id) or DEFAULT_SEASON
+            ).strip()
+            home_raw = raw.get("home_team") if raw.get("home_team") is not None else raw.get("home_name")
+            away_raw = raw.get("away_team") if raw.get("away_team") is not None else raw.get("away_name")
+            home_name = _extract_name(home_raw)
+            away_name = _extract_name(away_raw)
+            raw_date = raw.get("match_date")
+            if not league_id or not home_name or not away_name or raw_date is None:
+                continue
+            try:
+                kickoff_dt = parse_utc_datetime(raw_date)
+            except (TypeError, ValueError):
+                continue
+            hs = int(raw["home_score"])
+            as_ = int(raw["away_score"])
+            hth = int(raw["ht_home_score"]) if raw.get("ht_home_score") is not None else None
+            hta = int(raw["ht_away_score"]) if raw.get("ht_away_score") is not None else None
+        else:
+            continue
+
+        c_home = canonical_team_slug(home_name)
+        c_away = canonical_team_slug(away_name)
+        m_key = canonical_match_key(league_id, season, home_name, away_name, kickoff_dt)
+        items.append(
+            _FinishedFixture(
+                match_key=m_key,
+                league_id=league_id.lower(),
+                season=season,
+                canon_home=c_home,
+                canon_away=c_away,
+                kickoff_dt=kickoff_dt,
+                home_score=hs,
+                away_score=as_,
+                ht_home_score=hth,
+                ht_away_score=hta,
+            )
+        )
+    return items
+
+
+def settle_finished_matches(
+    ledger_records: Sequence[Mapping[str, Any]],
+    finished_matches: Sequence[Any],
+    settled_path: Path,
+    *,
+    teams_by_id: Mapping[int, str] | None = None,
+    season_by_league: Mapping[str, str] | None = None,
+    now_utc: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Maç öncesi dondurulmuş tahminleri biten maç sonuçlarıyla eşleştirip append-only sonuçlandırır."""
+    target = Path(settled_path)
+    now = parse_utc_datetime(now_utc) if now_utc is not None else datetime.now(UTC)
+    existing_settled = load_ledger_records(target)
+    settled_pairs: set[tuple[str, str]] = {
+        (
+            str(r.get("match_key", "")).strip(),
+            str(r.get("model_version") or CURRENT_MODEL_VERSION).strip(),
+        )
+        for r in existing_settled
+        if str(r.get("match_key", "")).strip()
+    }
+
+    normalized_finished = _normalize_finished_matches(
+        finished_matches,
+        teams_by_id=teams_by_id,
+        season_by_league=season_by_league,
+    )
+    by_exact_key: dict[str, _FinishedFixture] = {fx.match_key: fx for fx in normalized_finished}
+    by_pair: dict[tuple[str, str, str, str], list[_FinishedFixture]] = {}
+    for fx in normalized_finished:
+        by_pair.setdefault((fx.league_id, fx.season, fx.canon_home, fx.canon_away), []).append(fx)
+
+    newly_settled: list[dict[str, Any]] = []
+
+    for rec in ledger_records:
+        m_key = str(rec.get("match_key", "")).strip()
+        m_ver = str(rec.get("model_version") or CURRENT_MODEL_VERSION).strip()
+        if not m_key or (m_key, m_ver) in settled_pairs:
+            continue
+
+        try:
+            frozen_dt = parse_utc_datetime(rec["frozen_at"])
+            ledger_kickoff_dt = parse_utc_datetime(rec["kickoff_utc"])
+        except (KeyError, TypeError, ValueError):
+            continue
+
+        # Prospektif geçerlilik kilidi: Maç başlangıcından sonra alınmış kayıt asla değerlendirilmez.
+        if frozen_dt >= ledger_kickoff_dt:
+            continue
+
+        matched = by_exact_key.get(m_key)
+        if matched is not None and frozen_dt >= matched.kickoff_dt:
+            matched = None
+
+        if matched is None:
+            lg_id = str(rec.get("league_id", "")).strip().lower()
+            seas = str(rec.get("season", "")).strip()
+            c_home = str(rec.get("canon_home") or canonical_team_slug(str(rec.get("home_team", ""))))
+            c_away = str(rec.get("canon_away") or canonical_team_slug(str(rec.get("away_team", ""))))
+            candidates = [
+                cand
+                for cand in by_pair.get((lg_id, seas, c_home, c_away), ())
+                if abs((cand.kickoff_dt.date() - ledger_kickoff_dt.date()).days)
+                <= _MAX_FALLBACK_DATE_SHIFT_DAYS
+                and frozen_dt < cand.kickoff_dt
+            ]
+            if candidates:
+                matched = min(
+                    candidates,
+                    key=lambda c: abs((c.kickoff_dt - ledger_kickoff_dt).total_seconds()),
+                )
+
+        if matched is None:
+            continue
+
+        hs = matched.home_score
+        as_ = matched.away_score
+        p_home = float(rec.get("p_home", 0.0))
+        p_draw = float(rec.get("p_draw", 0.0))
+        p_away = float(rec.get("p_away", 0.0))
+        p_over25 = float(rec.get("p_over25", 0.0))
+        p_btts_yes = float(rec.get("p_btts_yes", 0.0))
+
+        rps_1x2 = round(ranked_probability_score(p_home, p_draw, p_away, hs, as_), 6)
+        brier_1x2 = round(multiclass_brier_score(p_home, p_draw, p_away, hs, as_), 6)
+        log_loss_1x2 = round(multiclass_log_loss(p_home, p_draw, p_away, hs, as_), 6)
+        hit_1x2 = bool(is_1x2_hit(p_home, p_draw, p_away, hs, as_))
+        predicted_1x2 = _predicted_1x2_code(p_home, p_draw, p_away)
+        actual_1x2 = _outcome_code(hs, as_)
+
+        actual_over25 = (hs + as_) >= 3
+        predicted_over25 = p_over25 >= 0.5
+        hit_over25 = predicted_over25 == actual_over25
+        brier_over25 = round(binary_brier_score(p_over25, actual_over25), 6)
+
+        actual_btts = hs > 0 and as_ > 0
+        predicted_btts = p_btts_yes >= 0.5
+        hit_btts = predicted_btts == actual_btts
+
+        predicted_score = str(
+            rec.get("predicted_score")
+            or f"{int(rec.get('predicted_home_score', 0))}-{int(rec.get('predicted_away_score', 0))}"
+        )
+        actual_score = f"{hs}-{as_}"
+        hit_exact_score = predicted_score == actual_score
+
+        hth = matched.ht_home_score
+        hta = matched.ht_away_score
+        actual_ht_ft: str | None = None
+        hit_ht_ft_top1: bool | None = None
+        hit_ht_ft_top3: bool | None = None
+        log_loss_ht_ft: float | None = None
+
+        if hth is not None and hta is not None and 0 <= hth <= hs and 0 <= hta <= as_:
+            actual_ht_ft = f"{_outcome_code(hth, hta)}/{actual_1x2}"
+            raw_ht_ft = rec.get("all_ht_ft_json") or rec.get("top_ht_ft_json") or []
+            valid_ht_ft = [
+                item
+                for item in raw_ht_ft
+                if isinstance(item, Mapping) and item.get("code")
+            ]
+            sorted_ht_ft = sorted(valid_ht_ft, key=lambda x: -float(x.get("prob", 0.0)))
+            top1_code = (
+                str(sorted_ht_ft[0]["code"])
+                if sorted_ht_ft
+                else str(rec.get("ht_ft_prediction", "X/X"))
+            )
+            top3_codes = (
+                [str(x["code"]) for x in sorted_ht_ft[:3]]
+                if sorted_ht_ft
+                else [top1_code]
+            )
+            hit_ht_ft_top1 = actual_ht_ft == top1_code
+            hit_ht_ft_top3 = actual_ht_ft in top3_codes
+            actual_ht_ft_prob = next(
+                (
+                    float(x["prob"])
+                    for x in valid_ht_ft
+                    if str(x.get("code")) == actual_ht_ft
+                ),
+                1e-6,
+            )
+            log_loss_ht_ft = round(-math.log(max(1e-6, min(1.0, actual_ht_ft_prob))), 6)
+        else:
+            hth = None
+            hta = None
+
+        mc = rec.get("market_comparison")
+        market_rps_1x2: float | None = None
+        market_brier_1x2: float | None = None
+        market_log_loss_1x2: float | None = None
+        market_hit_1x2: bool | None = None
+        if (
+            isinstance(mc, Mapping)
+            and mc.get("p_home") is not None
+            and mc.get("p_draw") is not None
+            and mc.get("p_away") is not None
+        ):
+            mp_h = float(mc["p_home"])
+            mp_d = float(mc["p_draw"])
+            mp_a = float(mc["p_away"])
+            market_rps_1x2 = round(ranked_probability_score(mp_h, mp_d, mp_a, hs, as_), 6)
+            market_brier_1x2 = round(multiclass_brier_score(mp_h, mp_d, mp_a, hs, as_), 6)
+            market_log_loss_1x2 = round(multiclass_log_loss(mp_h, mp_d, mp_a, hs, as_), 6)
+            market_hit_1x2 = bool(is_1x2_hit(mp_h, mp_d, mp_a, hs, as_))
+
+        lg_id_str = str(rec.get("league_id", matched.league_id))
+        settled_entry: dict[str, Any] = {
+            "match_key": m_key,
+            "league_id": lg_id_str,
+            "league_name": str(
+                rec.get("league_name") or _LEAGUE_NAMES.get(lg_id_str, lg_id_str)
+            ),
+            "season": str(rec.get("season", matched.season)),
+            "round": int(rec.get("round") or 0),
+            "home_team": str(rec.get("home_team", "")),
+            "away_team": str(rec.get("away_team", "")),
+            "kickoff_utc": str(rec.get("kickoff_utc", matched.kickoff_dt.isoformat())),
+            "frozen_at": str(rec.get("frozen_at", frozen_dt.isoformat())),
+            "settled_at": now.isoformat(),
+            "model_version": m_ver,
+            "predicted_score": predicted_score,
+            "actual_score": actual_score,
+            "home_score": hs,
+            "away_score": as_,
+            "ht_home_score": hth,
+            "ht_away_score": hta,
+            "predicted_ht_ft": str(rec.get("ht_ft_prediction", "X/X")),
+            "actual_ht_ft": actual_ht_ft,
+            "predicted_1x2": predicted_1x2,
+            "actual_1x2": actual_1x2,
+            "p_home": p_home,
+            "p_draw": p_draw,
+            "p_away": p_away,
+            "p_over25": p_over25,
+            "p_btts_yes": p_btts_yes,
+            "rps_1x2": rps_1x2,
+            "brier_1x2": brier_1x2,
+            "log_loss_1x2": log_loss_1x2,
+            "hit_1x2": hit_1x2,
+            "actual_over25": actual_over25,
+            "predicted_over25": predicted_over25,
+            "hit_over25": hit_over25,
+            "brier_over25": brier_over25,
+            "actual_btts": actual_btts,
+            "predicted_btts": predicted_btts,
+            "hit_btts": hit_btts,
+            "hit_exact_score": hit_exact_score,
+            "hit_ht_ft_top1": hit_ht_ft_top1,
+            "hit_ht_ft_top3": hit_ht_ft_top3,
+            "log_loss_ht_ft": log_loss_ht_ft,
+            "market_rps_1x2": market_rps_1x2,
+            "market_brier_1x2": market_brier_1x2,
+            "market_log_loss_1x2": market_log_loss_1x2,
+            "market_hit_1x2": market_hit_1x2,
+        }
+        settled_pairs.add((m_key, m_ver))
+        newly_settled.append(settled_entry)
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if newly_settled:
+        with target.open("a", encoding="utf-8") as handle:
+            for item in newly_settled:
+                handle.write(json.dumps(item, ensure_ascii=False) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+    elif not target.exists():
+        target.touch()
+
+    return existing_settled + newly_settled
+
+
+def _deduplicate_by_match_key(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    model_version: str,
+    sort_field: str,
+) -> list[dict[str, Any]]:
+    by_key: dict[str, dict[str, Any]] = {}
+    for raw in records:
+        ver = str(raw.get("model_version") or CURRENT_MODEL_VERSION).strip()
+        if ver != model_version:
+            continue
+        m_key = str(raw.get("match_key", "")).strip()
+        if not m_key:
+            continue
+        rec_dict = dict(raw)
+        existing = by_key.get(m_key)
+        if existing is None:
+            by_key[m_key] = rec_dict
+            continue
+        cand_ts = str(rec_dict.get(sort_field) or "")
+        exist_ts = str(existing.get(sort_field) or "")
+        if cand_ts and (not exist_ts or cand_ts < exist_ts):
+            by_key[m_key] = rec_dict
+    return list(by_key.values())
+
+
+def _summarize_slice(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    n = len(rows)
+    ht_rows = [r for r in rows if r.get("actual_ht_ft") is not None]
+    ht_n = len(ht_rows)
+
+    hit_1x2_cnt = sum(1 for r in rows if bool(r.get("hit_1x2")))
+    hit_o25_cnt = sum(1 for r in rows if bool(r.get("hit_over25")))
+    hit_btts_cnt = sum(1 for r in rows if bool(r.get("hit_btts")))
+    exact_cnt = sum(1 for r in rows if bool(r.get("hit_exact_score")))
+    ht_t1_cnt = sum(1 for r in ht_rows if bool(r.get("hit_ht_ft_top1")))
+    ht_t3_cnt = sum(1 for r in ht_rows if bool(r.get("hit_ht_ft_top3")))
+
+    return {
+        "matches_count": n,
+        "ht_matches_count": ht_n,
+        "hit_1x2_count": hit_1x2_cnt,
+        "hit_1x2_rate": round(hit_1x2_cnt / n, 4) if n > 0 else None,
+        "rps_1x2": round(sum(float(r.get("rps_1x2", 0.0)) for r in rows) / n, 4) if n > 0 else None,
+        "brier_1x2": (
+            round(sum(float(r.get("brier_1x2", 0.0)) for r in rows) / n, 4) if n > 0 else None
+        ),
+        "log_loss_1x2": (
+            round(sum(float(r.get("log_loss_1x2", 0.0)) for r in rows) / n, 4) if n > 0 else None
+        ),
+        "hit_over25_count": hit_o25_cnt,
+        "hit_over25_rate": round(hit_o25_cnt / n, 4) if n > 0 else None,
+        "brier_over25": (
+            round(sum(float(r.get("brier_over25", 0.0)) for r in rows) / n, 4) if n > 0 else None
+        ),
+        "hit_btts_count": hit_btts_cnt,
+        "hit_btts_rate": round(hit_btts_cnt / n, 4) if n > 0 else None,
+        "hit_ht_ft_top1_count": ht_t1_cnt,
+        "hit_ht_ft_top1_rate": round(ht_t1_cnt / ht_n, 4) if ht_n > 0 else None,
+        "hit_ht_ft_top3_count": ht_t3_cnt,
+        "hit_ht_ft_top3_rate": round(ht_t3_cnt / ht_n, 4) if ht_n > 0 else None,
+        "log_loss_ht_ft": (
+            round(sum(float(r.get("log_loss_ht_ft", 0.0)) for r in ht_rows) / ht_n, 4)
+            if ht_n > 0
+            else None
+        ),
+        "exact_score_count": exact_cnt,
+        "exact_score_rate": round(exact_cnt / n, 4) if n > 0 else None,
+    }
+
+
+def _summarize_vs_market(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    paired = [r for r in rows if r.get("market_rps_1x2") is not None]
+    m = len(paired)
+    if m == 0:
+        return {
+            "matches_count": 0,
+            "model_rps_1x2": None,
+            "market_rps_1x2": None,
+            "rps_delta": None,
+            "model_brier_1x2": None,
+            "market_brier_1x2": None,
+            "model_log_loss_1x2": None,
+            "market_log_loss_1x2": None,
+            "model_hit_1x2_rate": None,
+            "market_hit_1x2_rate": None,
+        }
+
+    mean_model_rps = sum(float(r.get("rps_1x2", 0.0)) for r in paired) / m
+    mean_market_rps = sum(float(r.get("market_rps_1x2", 0.0)) for r in paired) / m
+    return {
+        "matches_count": m,
+        "model_rps_1x2": round(mean_model_rps, 4),
+        "market_rps_1x2": round(mean_market_rps, 4),
+        "rps_delta": round(mean_model_rps - mean_market_rps, 4),
+        "model_brier_1x2": round(sum(float(r.get("brier_1x2", 0.0)) for r in paired) / m, 4),
+        "market_brier_1x2": round(
+            sum(float(r.get("market_brier_1x2", 0.0)) for r in paired) / m, 4
+        ),
+        "model_log_loss_1x2": round(
+            sum(float(r.get("log_loss_1x2", 0.0)) for r in paired) / m, 4
+        ),
+        "market_log_loss_1x2": round(
+            sum(float(r.get("market_log_loss_1x2", 0.0)) for r in paired) / m, 4
+        ),
+        "model_hit_1x2_rate": round(
+            sum(1 for r in paired if bool(r.get("hit_1x2"))) / m, 4
+        ),
+        "market_hit_1x2_rate": round(
+            sum(1 for r in paired if bool(r.get("market_hit_1x2"))) / m, 4
+        ),
+    }
+
+
+def _format_recent_settled_item(row: Mapping[str, Any]) -> dict[str, Any]:
+    lg_id = str(row.get("league_id", ""))
+    return {
+        "match_key": str(row.get("match_key", "")),
+        "league_id": lg_id,
+        "league_name": str(row.get("league_name") or _LEAGUE_NAMES.get(lg_id, lg_id)),
+        "season": str(row.get("season", "")),
+        "round": int(row.get("round") or 0),
+        "kickoff_utc": str(row.get("kickoff_utc", "")),
+        "frozen_at": str(row.get("frozen_at", "")),
+        "settled_at": str(row.get("settled_at", "")),
+        "model_version": str(row.get("model_version") or CURRENT_MODEL_VERSION),
+        "home_team": str(row.get("home_team", "")),
+        "away_team": str(row.get("away_team", "")),
+        "predicted_score": str(row.get("predicted_score", "")),
+        "actual_score": str(row.get("actual_score", "")),
+        "predicted_ht_ft": str(
+            row.get("predicted_ht_ft") or row.get("ht_ft_prediction") or "X/X"
+        ),
+        "actual_ht_ft": str(row["actual_ht_ft"]) if row.get("actual_ht_ft") is not None else None,
+        "predicted_1x2": str(row.get("predicted_1x2", "1")),
+        "actual_1x2": str(row.get("actual_1x2", "1")),
+        "p_home": float(row.get("p_home", 0.0)),
+        "p_draw": float(row.get("p_draw", 0.0)),
+        "p_away": float(row.get("p_away", 0.0)),
+        "p_over25": float(row.get("p_over25", 0.0)),
+        "hit_1x2": bool(row.get("hit_1x2")),
+        "hit_over25": bool(row.get("hit_over25")),
+        "hit_btts": bool(row.get("hit_btts")),
+        "hit_ht_ft_top1": (
+            bool(row["hit_ht_ft_top1"]) if row.get("hit_ht_ft_top1") is not None else None
+        ),
+        "hit_ht_ft_top3": (
+            bool(row["hit_ht_ft_top3"]) if row.get("hit_ht_ft_top3") is not None else None
+        ),
+        "hit_exact_score": bool(row.get("hit_exact_score")),
+        "rps_1x2": round(float(row.get("rps_1x2", 0.0)), 4),
+    }
+
+
+def build_track_record(
+    ledger_records: Sequence[Mapping[str, Any]],
+    settled_records: Sequence[Mapping[str, Any]],
+    *,
+    model_version: str = CURRENT_MODEL_VERSION,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Dondurulmuş ve sonuçlanmış kayıtlardan mobil uyumlu track_record.json ağacını üretir."""
+    now = parse_utc_datetime(now_utc) if now_utc is not None else datetime.now(UTC)
+    ledger = _deduplicate_by_match_key(
+        ledger_records, model_version=model_version, sort_field="frozen_at"
+    )
+    settled = _deduplicate_by_match_key(
+        settled_records, model_version=model_version, sort_field="settled_at"
+    )
+    settled_keys = {r["match_key"] for r in settled}
+    pending = [r for r in ledger if r["match_key"] not in settled_keys]
+    ht_settled_count = sum(1 for r in settled if r.get("actual_ht_ft") is not None)
+
+    by_league: dict[str, dict[str, Any]] = {}
+    for lid_str in _CANONICAL_LEAGUE_ORDER:
+        lg_settled = [r for r in settled if str(r.get("league_id", "")).lower() == lid_str]
+        lg_pending_cnt = sum(
+            1 for r in pending if str(r.get("league_id", "")).lower() == lid_str
+        )
+        by_league[lid_str] = {
+            **_summarize_slice(lg_settled),
+            "league_id": lid_str,
+            "league_name": _LEAGUE_NAMES.get(lid_str, lid_str),
+            "pending_count": lg_pending_cnt,
+        }
+
+    sorted_recent = sorted(
+        settled,
+        key=lambda r: (str(r.get("kickoff_utc") or ""), str(r.get("settled_at") or "")),
+        reverse=True,
+    )[:_RECENT_SETTLED_LIMIT]
+
+    return {
+        "schema_version": 1,
+        "model_version": model_version,
+        "generated_at": now.isoformat(),
+        "pending_count": len(pending),
+        "settled_count": len(settled),
+        "ht_settled_count": ht_settled_count,
+        "params_snapshot": dict(DEFAULT_PARAMS_SNAPSHOT),
+        "overall_metrics": _summarize_slice(settled),
+        "vs_market_metrics": _summarize_vs_market(settled),
+        "by_league": by_league,
+        "recent_settled": [_format_recent_settled_item(r) for r in sorted_recent],
+    }
+
+
+def save_track_record(track_record: Mapping[str, Any], output_path: Path) -> Path:
+    """Performans karnesi sözlüğünü UTF-8 olarak atomik biçimde diske yazar."""
+    target = Path(output_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.stem}_",
+        suffix=".tmp",
+        dir=str(target.parent),
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(dict(track_record), handle, ensure_ascii=False, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+    return target

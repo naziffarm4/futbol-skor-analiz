@@ -17,7 +17,9 @@ import 'package:futbol_skor_bulteni/models/injury_model.dart';
 import 'package:futbol_skor_bulteni/models/league_model.dart';
 import 'package:futbol_skor_bulteni/models/match_model.dart';
 import 'package:futbol_skor_bulteni/models/prediction_model.dart';
+import 'package:futbol_skor_bulteni/models/track_record_model.dart';
 import 'package:futbol_skor_bulteni/screens/match_detail_screen.dart';
+import 'package:futbol_skor_bulteni/screens/track_record_screen.dart';
 import 'package:futbol_skor_bulteni/services/bulletin_api_service.dart';
 import 'package:futbol_skor_bulteni/widgets/analysis_section.dart';
 import 'package:futbol_skor_bulteni/widgets/data_transparency_banner.dart';
@@ -1835,6 +1837,294 @@ void main() {
           find.byKey(const ValueKey('market_comparison_card')),
           findsNothing,
         );
+      },
+    );
+
+    test(
+      'Test 18: GÖREV-16 TrackRecordModel savunmacı JSON ayrıştırma ve eski bülten geri uyumluluğu',
+      () {
+        final legacyBulletin = BulletinData.fromJson(const <String, dynamic>{
+          'generated_at': '2026-11-28T12:00:00Z',
+          'season': '2026-2027',
+          'leagues': <dynamic>[],
+        });
+        expect(legacyBulletin.trackRecord.pendingCount, 0);
+        expect(legacyBulletin.trackRecord.settledCount, 0);
+        expect(legacyBulletin.trackRecord.overallMetrics.hit1x2Rate, isNull);
+        expect(legacyBulletin.trackRecord.recentSettled, isEmpty);
+
+        final emptyParsed = TrackRecordModel.fromJson(null);
+        expect(emptyParsed.modelVersion, 'dc_mle_v4_pure');
+        expect(emptyParsed.settledCount, 0);
+
+        final malformed = TrackRecordModel.fromJson(const <String, dynamic>{
+          'schema_version': '1',
+          'pending_count': -5,
+          'settled_count': 'bozuk',
+          'overall_metrics': 'gecersiz',
+          'by_league': <String, dynamic>{
+            'super_lig': <String, dynamic>{
+              'pending_count': '9',
+              'matches_count': 0,
+              'hit_1x2_rate': null,
+            },
+          },
+        });
+        expect(malformed.pendingCount, 0);
+        expect(malformed.settledCount, 0);
+        expect(malformed.byLeague['super_lig']!.pendingCount, 9);
+        expect(malformed.byLeague['super_lig']!.hit1x2Rate, isNull);
+      },
+    );
+
+    testWidgets(
+      'Test 19: GÖREV-16 360x800 ekranda Karne butonu ve settled_count == 0 (36 bekleyen maç) durumu taşmasız açılır',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final payload = jsonDecode(realBulletinRaw) as Map<String, dynamic>;
+        payload['track_record'] = <String, dynamic>{
+          'schema_version': 1,
+          'model_version': 'dc_mle_v4_pure',
+          'generated_at': '2026-11-28T12:00:00+00:00',
+          'pending_count': 36,
+          'settled_count': 0,
+          'ht_settled_count': 0,
+          'overall_metrics': const <String, dynamic>{
+            'matches_count': 0,
+            'ht_matches_count': 0,
+            'hit_1x2_rate': null,
+            'rps_1x2': null,
+          },
+          'vs_market_metrics': const <String, dynamic>{
+            'matches_count': 0,
+          },
+          'by_league': const <String, dynamic>{
+            'super_lig': <String, dynamic>{
+              'league_id': 'super_lig',
+              'league_name': 'Süper Lig',
+              'pending_count': 9,
+              'matches_count': 0,
+            },
+            'premier_league': <String, dynamic>{
+              'league_id': 'premier_league',
+              'league_name': 'Premier League',
+              'pending_count': 10,
+              'matches_count': 0,
+            },
+          },
+          'recent_settled': const <dynamic>[],
+        };
+
+        final service = _createSuccessService(utf8.encode(jsonEncode(payload)));
+        await tester.pumpWidget(FutbolBulteniApp(service: service));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final openBtn = find.byKey(const ValueKey('open_track_record_button'));
+        expect(openBtn, findsOneWidget);
+        await tester.tap(openBtn);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(find.byType(TrackRecordScreen), findsOneWidget);
+        expect(find.text('Canlı Performans Karnesi'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('track_record_summary_card')),
+          findsOneWidget,
+        );
+        expect(find.text('36'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('track_record_empty_state_card')),
+          findsOneWidget,
+        );
+        expect(find.text('Prospektif Kanıt Döngüsü Aktif'), findsOneWidget);
+        expect(
+          find.textContaining('36 maçın tahmini maç başlamadan önce'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Süper Lig: 9 bekleyen'), findsOneWidget);
+        expect(
+          find.textContaining('Premier League: 10 bekleyen'),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('track_record_metrics_card')),
+          findsNothing,
+        );
+      },
+    );
+
+    testWidgets(
+      'Test 20: GÖREV-16 360x800 ekranda dolu canlı karne (metrikler, piyasa kıyas, ligler ve sonuçlanan maçlar) sıfır taşma ile görünür',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final payload = jsonDecode(realBulletinRaw) as Map<String, dynamic>;
+        payload['track_record'] = <String, dynamic>{
+          'schema_version': 1,
+          'model_version': 'dc_mle_v4_pure',
+          'generated_at': '2026-11-28T12:00:00+00:00',
+          'pending_count': 36,
+          'settled_count': 12,
+          'ht_settled_count': 10,
+          'params_snapshot': const <String, dynamic>{
+            'reg_lambda': 18.0,
+            'carry_weight': 1.0,
+            'time_decay_xi': 0.0035,
+            'default_rho': -0.08,
+          },
+          'overall_metrics': const <String, dynamic>{
+            'matches_count': 12,
+            'ht_matches_count': 10,
+            'hit_1x2_count': 7,
+            'hit_1x2_rate': 0.5833,
+            'rps_1x2': 0.1942,
+            'brier_1x2': 0.5610,
+            'log_loss_1x2': 0.9412,
+            'hit_over25_count': 8,
+            'hit_over25_rate': 0.6667,
+            'brier_over25': 0.2145,
+            'hit_btts_count': 7,
+            'hit_btts_rate': 0.5833,
+            'hit_ht_ft_top1_count': 3,
+            'hit_ht_ft_top1_rate': 0.3000,
+            'hit_ht_ft_top3_count': 6,
+            'hit_ht_ft_top3_rate': 0.6000,
+            'log_loss_ht_ft': 1.9850,
+            'exact_score_count': 2,
+            'exact_score_rate': 0.1667,
+          },
+          'vs_market_metrics': const <String, dynamic>{
+            'matches_count': 8,
+            'model_rps_1x2': 0.1910,
+            'market_rps_1x2': 0.1935,
+            'rps_delta': -0.0025,
+            'model_brier_1x2': 0.5520,
+            'market_brier_1x2': 0.5580,
+            'model_log_loss_1x2': 0.9310,
+            'market_log_loss_1x2': 0.9390,
+            'model_hit_1x2_rate': 0.6250,
+            'market_hit_1x2_rate': 0.6250,
+          },
+          'by_league': const <String, dynamic>{
+            'super_lig': <String, dynamic>{
+              'league_id': 'super_lig',
+              'league_name': 'Süper Lig',
+              'pending_count': 9,
+              'matches_count': 3,
+              'ht_matches_count': 3,
+              'hit_1x2_count': 2,
+              'hit_1x2_rate': 0.6667,
+              'rps_1x2': 0.1820,
+            },
+          },
+          'recent_settled': const <Map<String, dynamic>>[
+            <String, dynamic>{
+              'match_key':
+                  'super_lig|2026-2027|galatasaray|fenerbahce|2026-11-28',
+              'league_id': 'super_lig',
+              'league_name': 'Süper Lig',
+              'season': '2026-2027',
+              'round': 14,
+              'kickoff_utc': '2026-11-28T17:00:00+00:00',
+              'frozen_at': '2026-11-27T07:02:11+00:00',
+              'settled_at': '2026-11-28T20:05:00+00:00',
+              'model_version': 'dc_mle_v4_pure',
+              'home_team': 'Galatasaray',
+              'away_team': 'Fenerbahçe',
+              'predicted_score': '2-1',
+              'actual_score': '2-0',
+              'predicted_ht_ft': '1/1',
+              'actual_ht_ft': '1/1',
+              'predicted_1x2': '1',
+              'actual_1x2': '1',
+              'p_home': 0.5210,
+              'p_draw': 0.2490,
+              'p_away': 0.2300,
+              'p_over25': 0.5840,
+              'hit_1x2': true,
+              'hit_over25': false,
+              'hit_btts': false,
+              'hit_ht_ft_top1': true,
+              'hit_ht_ft_top3': true,
+              'hit_exact_score': false,
+              'rps_1x2': 0.1152,
+            },
+          ],
+        };
+
+        final service = _createSuccessService(utf8.encode(jsonEncode(payload)));
+        await tester.pumpWidget(FutbolBulteniApp(service: service));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        await tester.tap(find.byKey(const ValueKey('open_track_record_button')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(
+          find.byKey(const ValueKey('track_record_summary_card')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('track_record_metrics_card')),
+          findsOneWidget,
+        );
+        expect(find.text('%58.3'), findsWidgets);
+        expect(find.text('0.1942'), findsOneWidget);
+        expect(find.text('%66.7'), findsWidgets);
+        expect(find.text('%30.0'), findsOneWidget);
+        expect(find.text('%60.0'), findsOneWidget);
+        expect(find.text('%16.7'), findsOneWidget);
+
+        final scroll = find.byKey(const ValueKey('track_record_scroll'));
+        await tester.drag(scroll, const Offset(0, -450));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(
+          find.byKey(const ValueKey('track_record_vs_market_card')),
+          findsOneWidget,
+        );
+        expect(find.text('0.1910'), findsOneWidget);
+        expect(find.text('0.1935'), findsOneWidget);
+        expect(find.textContaining('-0.0025'), findsOneWidget);
+
+        expect(
+          find.byKey(const ValueKey('track_record_leagues_card')),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Bekleyen: 9 • Sonuçlanan: 3'),
+          findsOneWidget,
+        );
+
+        await tester.drag(scroll, const Offset(0, -550));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(
+          find.byKey(const ValueKey('track_record_recent_list')),
+          findsOneWidget,
+        );
+        expect(find.text('Galatasaray vs Fenerbahçe'), findsOneWidget);
+        expect(find.text('Tahmin: 2-1'), findsOneWidget);
+        expect(find.text('Gerçek: 2-0'), findsOneWidget);
+        expect(find.text('✓ 1X2'), findsOneWidget);
+        expect(find.text('✗ 2.5 Üst/Alt'), findsOneWidget);
+        expect(find.text('✓ İY/MS Top-1'), findsOneWidget);
+        expect(find.text('RPS 0.1152'), findsOneWidget);
       },
     );
   });

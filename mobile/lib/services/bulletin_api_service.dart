@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import '../config/constants.dart';
 import '../models/league_model.dart';
 import '../models/match_model.dart';
+import '../models/track_record_model.dart';
 
 class BulletinApiException implements Exception {
   final String message;
@@ -35,6 +36,7 @@ class BulletinData {
   final Map<String, int> injuriesByLeague;
   final Map<String, LeagueModel> leaguesById;
   final Map<String, List<MatchModel>> matchesByLeague;
+  final TrackRecordModel trackRecord;
   final bool isOfflineCache;
 
   const BulletinData({
@@ -52,6 +54,7 @@ class BulletinData {
     this.injuriesByLeague = const <String, int>{},
     this.leaguesById = const <String, LeagueModel>{},
     required this.matchesByLeague,
+    this.trackRecord = const TrackRecordModel.empty(),
     this.isOfflineCache = false,
   });
 
@@ -238,6 +241,10 @@ class BulletinData {
 
     final rootPlayedRaw = json['total_played_matches'];
     final rootPlayed = _parseNonNegativeInt(rootPlayedRaw);
+    final rawTrackRecord = json['track_record'];
+    final parsedTrackRecord = rawTrackRecord is Map
+        ? TrackRecordModel.fromJson(Map<String, dynamic>.from(rawTrackRecord))
+        : const TrackRecordModel.empty();
 
     return BulletinData(
       generatedAt: parseGeneratedAt(json['generated_at']),
@@ -258,6 +265,7 @@ class BulletinData {
       injuriesByLeague: injuriesByLeague,
       leaguesById: parsedLeaguesById,
       matchesByLeague: grouped,
+      trackRecord: parsedTrackRecord,
       isOfflineCache: isOfflineCache,
     );
   }

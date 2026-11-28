@@ -783,6 +783,7 @@ class RunnerAndServiceTests(unittest.TestCase):
             "total_injuries",
             "total_played_matches",
             "leagues_meta",
+            "track_record",
             "leagues",
         }
         self.assertEqual(set(exported.keys()), expected_keys)

@@ -10,6 +10,7 @@ import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -67,6 +68,13 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="OUTPUT_PATH",
         help="4 ligin haftalık bültenini GET /api/v1/bulletin şemasında hedef JSON dosyasına atomik olarak yazar.",
     )
+    parser.add_argument(
+        "--ledger-dir",
+        type=Path,
+        default=None,
+        metavar="LEDGER_DIR",
+        help="Değişmez tahmin defteri (predictions_ledger.jsonl ve settled_results.jsonl) dizini.",
+    )
     return parser
 
 
@@ -97,8 +105,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             persist=export_persist,
             only_next_round=True,
         )
-        bulletin = export_bulletin_file(cycle, args.export_bulletin)
+        bulletin = export_bulletin_file(
+            cycle,
+            args.export_bulletin,
+            ledger_dir=args.ledger_dir,
+        )
         total_matches = int(bulletin.get("total_matches", 0))
+        raw_tr = bulletin.get("track_record")
+        track_record: dict[str, Any] = raw_tr if isinstance(raw_tr, dict) else {}
         snapshot_path: str | None = None
         if total_matches > 0:
             try:
@@ -119,6 +133,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "total_matches": total_matches,
                     "total_played_matches": int(bulletin.get("total_played_matches", 0)),
                     "total_injuries": int(bulletin.get("total_injuries", 0)),
+                    "pending_predictions": int(track_record.get("pending_count", 0)),
+                    "settled_predictions": int(track_record.get("settled_count", 0)),
                     "leagues_count": len(bulletin.get("leagues", ())),
                     "errors": cycle.errors,
                 },
