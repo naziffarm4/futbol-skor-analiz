@@ -2122,10 +2122,11 @@ void main() {
           findsOneWidget,
         );
         expect(find.text('Galatasaray vs Fenerbahçe'), findsOneWidget);
-        expect(find.text('Tahmin: 2-1'), findsOneWidget);
-        expect(find.text('Gerçek: 2-0'), findsOneWidget);
+        expect(find.text('Ana Tahmin: MS 1 (%52)'), findsOneWidget);
+        expect(find.text('En Olası Skor: 2-1 • İY/MS: 1/1'), findsOneWidget);
+        expect(find.text('Gerçek: 2-0 (MS 1)'), findsOneWidget);
         expect(find.text('✓ 1X2'), findsOneWidget);
-        expect(find.text('✗ 2.5 Üst/Alt'), findsOneWidget);
+        expect(find.text('✗ 2.5 Üst'), findsOneWidget);
         expect(find.text('✓ İY/MS Top-1'), findsOneWidget);
         expect(find.text('RPS 0.1152'), findsOneWidget);
       },
@@ -3023,13 +3024,13 @@ void main() {
           (
             'MBS',
             'MBS (Minimum Bahis Sayısı)',
-            'belirleyen barajdır',
+            'en az maç sayısını belirleyen',
           ),
           ('EV', 'EV (Beklenen Değer)', 'uzun vadeli getiridir'),
           (
             'ROI',
             'ROI (Sanal Kasa Getiri Yüzdesi)',
-            'yatırdığın puanın verimlidir',
+            'yüzde kaç getiri sağladığını',
           ),
           ('RPS', 'RPS (Sıralı Olasılık Hatası)', 'kadar iyi öngörüyorsa'),
           ('IYMS', 'İY/MS (İlk Yarı / Maç Sonu)', '9 senaryolu pazar'),
@@ -3341,6 +3342,254 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(find.byKey(const ValueKey('glossary_sheet')), findsOneWidget);
+      },
+    );
+
+    test(
+      'Test 32: GÖREV-19-REPAIR Sözlük TEMP matematiksel yönü (w_i = p_i^(1/T)) ve 9 Türkçe düzeltmesi regresyon testi',
+      () {
+        final temp = findTerm('TEMP')!;
+        expect(temp.definition, contains('w_i = p_i^(1/T)'));
+        expect(temp.definition, contains('T = 1.00 nötrdür'));
+        expect(temp.definition, contains('T > 1.00 aşırı özgüveni yumuşatır'));
+        expect(
+          temp.definition,
+          contains('T < 1.00 temkinliliği giderip olasılıkları keskinleştirir'),
+        );
+        expect(
+          temp.example,
+          contains('T = 1.10 iken %60 model olasılığı yumuşatılarak ~%57\'ye iner'),
+        );
+        expect(
+          temp.example,
+          contains('T = 0.90 iken keskinleşerek ~%63\'e çıkar'),
+        );
+
+        // Hatalı/uydurma ifadelerin hiçbir terimde kalmadığını doğrula
+        const bannedSubstrings = <String>[
+          'karo',
+          'hucum',
+          'baraj puanı',
+          'baraj puanını',
+          "30'dan biterse",
+          'yatırdığın puanın verimlidir',
+          'fiyatlı bir tahmindir',
+          'büyük çarpıtma',
+        ];
+        for (final term in kGlossaryTerms) {
+          final combined = trLowercase(
+            '${term.title} ${term.definition} ${term.example} ${term.searchText}',
+          );
+          for (final banned in bannedSubstrings) {
+            expect(
+              combined.contains(trLowercase(banned)),
+              isFalse,
+              reason: '${term.code} içinde yasaklı ifade bulundu: "$banned"',
+            );
+          }
+        }
+
+        // Doğru Türkçe ifadeleri doğrula
+        expect(
+          findTerm('MBS')!.example,
+          contains('en az 3 farklı maç içermesi gerekir'),
+        );
+        expect(
+          findTerm('CLARITY')!.definition,
+          contains('ortada / 3 ihtimalli / belirsiz'),
+        );
+        expect(findTerm('DEF')!.definition, contains('stoper'));
+        expect(findTerm('DEF')!.example, contains('stoper'));
+        expect(findTerm('MID')!.definition, contains('hücuma'));
+        expect(findTerm('DCMLE')!.definition, contains('hücum'));
+        expect(findTerm('ROLE')!.example, contains('büyük etki'));
+        expect(findTerm('VALUE')!.example, contains('avantajlı (değerli)'));
+        expect(
+          findTerm('BRIER')!.example,
+          contains("ama beklenen sonuç gelmezse ceza 0.49'a çıkar"),
+        );
+      },
+    );
+
+    testWidgets(
+      'Test 33: GÖREV-19-REPAIR 360x800 TrackRecordScreen O25 rozeti, Tuttu/Yattı, Log-Loss, ΔRPS yorumu ve Ana Tahmin kartları sıfır taşmayla çalışır',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final record = TrackRecordModel.fromJson(const <String, dynamic>{
+          'schema_version': 1,
+          'model_version': 'dc_mle_v4_pure',
+          'pending_count': 36,
+          'settled_count': 7,
+          'ht_settled_count': 7,
+          'overall_metrics': <String, dynamic>{
+            'matches_count': 7,
+            'ht_matches_count': 7,
+            'hit_1x2_count': 4,
+            'hit_1x2_rate': 0.5714,
+            'rps_1x2': 0.2140,
+            'brier_1x2': 0.5810,
+            'log_loss_1x2': 0.9920,
+            'hit_over25_count': 5,
+            'hit_over25_rate': 0.7143,
+            'brier_over25': 0.2050,
+            'hit_btts_count': 4,
+            'hit_btts_rate': 0.5714,
+            'hit_ht_ft_top1_count': 2,
+            'hit_ht_ft_top1_rate': 0.2857,
+            'hit_ht_ft_top3_count': 4,
+            'hit_ht_ft_top3_rate': 0.5714,
+            'log_loss_ht_ft': 2.0410,
+            'exact_score_count': 1,
+            'exact_score_rate': 0.1429,
+          },
+          'vs_market_metrics': <String, dynamic>{
+            'matches_count': 3,
+            'model_rps_1x2': 0.3120,
+            'market_rps_1x2': 0.1758,
+            'rps_delta': 0.1362,
+            'model_log_loss_1x2': 1.0450,
+            'market_log_loss_1x2': 0.8920,
+            'model_hit_1x2_rate': 0.3333,
+            'market_hit_1x2_rate': 0.6667,
+          },
+          'recent_settled': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'match_key': 'ligue_1|2026-2027|angers|lens|2026-11-28',
+              'league_id': 'ligue_1',
+              'league_name': 'Ligue 1',
+              'round': 14,
+              'kickoff_utc': '2026-11-28T16:00:00+00:00',
+              'home_team': 'Angers',
+              'away_team': 'Lens',
+              'predicted_score': '1-1',
+              'actual_score': '2-5',
+              'predicted_ht_ft': 'X/2',
+              'actual_ht_ft': 'X/2',
+              'predicted_1x2': '2',
+              'actual_1x2': '2',
+              'p_home': 0.28,
+              'p_draw': 0.30,
+              'p_away': 0.42,
+              'p_over25': 0.61,
+              'hit_1x2': true,
+              'hit_over25': true,
+              'hit_ht_ft_top1': true,
+              'hit_ht_ft_top3': true,
+              'rps_1x2': 0.1682,
+            },
+            <String, dynamic>{
+              'match_key': 'premier_league|2026-2027|ipswich|villa|2026-11-28',
+              'league_id': 'premier_league',
+              'league_name': 'Premier League',
+              'round': 14,
+              'kickoff_utc': '2026-11-28T15:00:00+00:00',
+              'home_team': 'Ipswich',
+              'away_team': 'Aston Villa',
+              'predicted_score': '1-1',
+              'actual_score': '2-2',
+              'predicted_ht_ft': 'X/1',
+              'actual_ht_ft': '1/X',
+              'predicted_1x2': '1',
+              'actual_1x2': 'X',
+              'p_home': 0.50,
+              'p_draw': 0.27,
+              'p_away': 0.23,
+              'p_over25': 0.41,
+              'hit_1x2': false,
+              'hit_over25': false,
+              'hit_ht_ft_top1': false,
+              'hit_ht_ft_top3': false,
+              'rps_1x2': 0.2764,
+            },
+          ],
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: TrackRecordScreen(trackRecord: record),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // 1. Kupon Dağılımı: "0 Tuttu / 0 Yattı" görünür, "0K / 0Kyb" görünmez
+        expect(find.text('0 Tuttu / 0 Yattı'), findsOneWidget);
+        expect(find.textContaining('0Kyb'), findsNothing);
+
+        // 2. Log-Loss açık yazılır, "LL " kısaltması görünmez
+        expect(find.textContaining('Log-Loss 0.99'), findsOneWidget);
+        expect(find.textContaining('Log-Loss 2.04'), findsOneWidget);
+        expect(find.textContaining('• LL '), findsNothing);
+
+        // 3. "2.5 Üst/Alt İsabet" rozeti term_help_sheet_O25 açar (BRIER değil!)
+        final o25Badge = find.byKey(const ValueKey('term_badge_O25'));
+        await tester.ensureVisible(o25Badge);
+        await tester.pumpAndSettle();
+        await tester.tap(o25Badge);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const ValueKey('term_help_sheet_O25')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('term_help_sheet_BRIER')),
+          findsNothing,
+        );
+        await tester.tap(find.byIcon(Icons.close_rounded));
+        await tester.pumpAndSettle();
+
+        // MS1X2, IYMS (Top-1 & Top-3) ve RPS (1X2 RPS & Saf Model RPS) rozetleri mevcut
+        expect(
+          find.byKey(const ValueKey('term_badge_MS1X2')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('term_badge_IYMS')),
+          findsNWidgets(2),
+        );
+        expect(
+          find.byKey(const ValueKey('term_badge_RPS')),
+          findsNWidgets(2),
+        );
+
+        // 4. Saf Model vs Piyasa: ΔRPS yorum satırı ("Düşük RPS daha iyidir — Piyasa önde")
+        final scroll = find.byKey(const ValueKey('track_record_scroll'));
+        await tester.drag(scroll, const Offset(0, -450));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.text('Düşük RPS daha iyidir — Piyasa önde'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('Log-Loss 1.045'), findsOneWidget);
+        expect(find.textContaining('Log-Loss 0.892'), findsOneWidget);
+
+        // 5. Sonuçlanan maç kartları: Ana Tahmin: MS + yüzdeler + açık 2.5 Üst / 2.5 Alt rozetleri
+        await tester.drag(scroll, const Offset(0, -650));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Ana Tahmin: MS 2 (%42)'), findsOneWidget);
+        expect(find.text('En Olası Skor: 1-1 • İY/MS: X/2'), findsOneWidget);
+        expect(find.text('Gerçek: 2-5 (MS 2)'), findsOneWidget);
+        expect(find.text('İY/MS: X/2'), findsOneWidget);
+        expect(find.text('✓ 2.5 Üst'), findsOneWidget);
+
+        expect(find.text('Ana Tahmin: MS 1 (%50)'), findsOneWidget);
+        expect(find.text('En Olası Skor: 1-1 • İY/MS: X/1'), findsOneWidget);
+        expect(find.text('Gerçek: 2-2 (MS X)'), findsOneWidget);
+        expect(find.text('İY/MS: 1/X'), findsOneWidget);
+        expect(find.text('✗ 2.5 Alt'), findsOneWidget);
+
+        expect(find.text('✓ 2.5 Üst/Alt'), findsNothing);
+        expect(find.text('✗ 2.5 Üst/Alt'), findsNothing);
       },
     );
   });

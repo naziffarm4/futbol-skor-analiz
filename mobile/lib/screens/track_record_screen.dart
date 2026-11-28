@@ -446,7 +446,7 @@ class TrackRecordScreen extends StatelessWidget {
               Expanded(
                 child: _MetricTile(
                   label: 'Kupon Dağılımı',
-                  value: '${b.wonCouponsCount}K / ${b.lostCouponsCount}Kyb',
+                  value: '${b.wonCouponsCount} Tuttu / ${b.lostCouponsCount} Yattı',
                   subtitle: 'Bekleyen: ${b.pendingCouponsCount} kupon',
                   valueColor: AppColors.neonBlue,
                 ),
@@ -629,7 +629,7 @@ class TrackRecordScreen extends StatelessWidget {
         ? _fmtPct(m.hitHtFtTop3Rate)
         : 'İY Bekleniyor';
     final htTop3Sub = hasHt
-        ? '${m.hitHtFtTop3Count}/${m.htMatchesCount} • LL ${_fmtDec(m.logLossHtFt, 2)}'
+        ? '${m.hitHtFtTop3Count}/${m.htMatchesCount} • Log-Loss ${_fmtDec(m.logLossHtFt, 2)}'
         : 'İlk yarı skoru bekleniyor';
 
     return Container(
@@ -678,6 +678,7 @@ class TrackRecordScreen extends StatelessWidget {
               Expanded(
                 child: _MetricTile(
                   label: '1X2 İsabet',
+                  termCode: 'MS1X2',
                   value: _fmtPct(m.hit1x2Rate),
                   subtitle: '${m.hit1x2Count}/${m.matchesCount} maç',
                   valueColor: AppColors.neonGreen,
@@ -690,7 +691,7 @@ class TrackRecordScreen extends StatelessWidget {
                   termCode: 'RPS',
                   value: _fmtDec(m.rps1x2),
                   subtitle:
-                      'Brier ${_fmtDec(m.brier1x2, 3)} • LL ${_fmtDec(m.logLoss1x2, 2)}',
+                      'Brier ${_fmtDec(m.brier1x2, 3)} • Log-Loss ${_fmtDec(m.logLoss1x2, 2)}',
                   valueColor: AppColors.neonBlue,
                 ),
               ),
@@ -702,7 +703,7 @@ class TrackRecordScreen extends StatelessWidget {
               Expanded(
                 child: _MetricTile(
                   label: '2.5 Üst/Alt İsabet',
-                  termCode: 'BRIER',
+                  termCode: 'O25',
                   value: _fmtPct(m.hitOver25Rate),
                   subtitle:
                       '${m.hitOver25Count}/${m.matchesCount} • Brier ${_fmtDec(m.brierOver25, 3)}',
@@ -738,6 +739,7 @@ class TrackRecordScreen extends StatelessWidget {
               Expanded(
                 child: _MetricTile(
                   label: "9'lu İY/MS Top-3",
+                  termCode: 'IYMS',
                   value: htTop3Val,
                   subtitle: htTop3Sub,
                   valueColor:
@@ -765,6 +767,9 @@ class TrackRecordScreen extends StatelessWidget {
         vm.modelRps1x2! <= vm.marketRps1x2!;
     final highlightColor =
         modelBeatsOrTies ? AppColors.neonGreen : AppColors.neonOrange;
+    final rpsVerdictText = modelBeatsOrTies
+        ? 'Düşük RPS daha iyidir — Model önde'
+        : 'Düşük RPS daha iyidir — Piyasa önde';
 
     return Container(
       key: const ValueKey('track_record_vs_market_card'),
@@ -823,15 +828,27 @@ class TrackRecordScreen extends StatelessWidget {
               ),
             ),
           ),
+          const SizedBox(height: 6),
+          Text(
+            rpsVerdictText,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: AppColors.textSecondary,
+              fontSize: 11.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
           const SizedBox(height: 12),
           Row(
             children: [
               Expanded(
                 child: _MetricTile(
                   label: 'Saf Model RPS',
+                  termCode: 'RPS',
                   value: _fmtDec(vm.modelRps1x2),
                   subtitle:
-                      '1X2 ${_fmtPct(vm.modelHit1x2Rate)} • LL ${_fmtDec(vm.modelLogLoss1x2, 3)}',
+                      '1X2 ${_fmtPct(vm.modelHit1x2Rate)} • Log-Loss ${_fmtDec(vm.modelLogLoss1x2, 3)}',
                   valueColor: highlightColor,
                 ),
               ),
@@ -841,7 +858,7 @@ class TrackRecordScreen extends StatelessWidget {
                   label: 'Piyasa RPS',
                   value: _fmtDec(vm.marketRps1x2),
                   subtitle:
-                      '1X2 ${_fmtPct(vm.marketHit1x2Rate)} • LL ${_fmtDec(vm.marketLogLoss1x2, 3)}',
+                      '1X2 ${_fmtPct(vm.marketHit1x2Rate)} • Log-Loss ${_fmtDec(vm.marketLogLoss1x2, 3)}',
                   valueColor: AppColors.textPrimary,
                 ),
               ),
@@ -1163,20 +1180,23 @@ class _MetricTile extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 5),
-          Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: valueColor,
-              fontSize: 18,
-              fontWeight: FontWeight.w800,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text(
+              value,
+              maxLines: 1,
+              style: TextStyle(
+                color: valueColor,
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+              ),
             ),
           ),
           const SizedBox(height: 3),
           Text(
             subtitle,
-            maxLines: 1,
+            maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
               color: AppColors.textMuted,
@@ -1199,6 +1219,19 @@ class _SettledMatchTile extends StatelessWidget {
     required this.flag,
   });
 
+  double? _predicted1x2Prob() {
+    switch (item.predicted1x2.trim().toUpperCase()) {
+      case '1':
+        return item.pHome;
+      case 'X':
+        return item.pDraw;
+      case '2':
+        return item.pAway;
+      default:
+        return null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final kickoffText = AppConstants.formatShortTimestampTr(
@@ -1210,9 +1243,23 @@ class _SettledMatchTile extends StatelessWidget {
     ].join(' ');
     final roundPart = item.round > 0 ? ' • ${item.round}. Hafta' : '';
 
-    final actualSub = item.actualHtFt != null
-        ? '1X2: ${item.actual1x2} • İY/MS: ${item.actualHtFt}'
-        : '1X2: ${item.actual1x2}';
+    final predProb = _predicted1x2Prob();
+    final predPctSuffix =
+        (predProb != null && predProb.isFinite) ? ' (%${(predProb * 100).round()})' : '';
+    final predictedTitle = 'Ana Tahmin: MS ${item.predicted1x2}$predPctSuffix';
+    final predictedSub =
+        'En Olası Skor: ${item.predictedScore} • İY/MS: ${item.predictedHtFt}';
+
+    final actualTitle = 'Gerçek: ${item.actualScore} (MS ${item.actual1x2})';
+    final actualHtFtText =
+        (item.actualHtFt != null && item.actualHtFt!.isNotEmpty)
+            ? item.actualHtFt!
+            : '-';
+    final actualSub = 'İY/MS: $actualHtFtText';
+
+    final over25PickLabel = item.pOver25 != null
+        ? (item.pOver25! >= 0.5 ? '2.5 Üst' : '2.5 Alt')
+        : '2.5 Üst/Alt';
 
     return Container(
       padding: const EdgeInsets.all(12),
@@ -1263,84 +1310,76 @@ class _SettledMatchTile extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Tahmin: ${item.predictedScore}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: AppColors.neonBlue,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '1X2: ${item.predicted1x2} • İY/MS: ${item.predictedHtFt}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: AppColors.textSecondary,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
+          Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 10,
+              vertical: 8,
+            ),
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  predictedTitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.neonBlue,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 8,
-                  ),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Gerçek: ${item.actualScore}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: AppColors.textPrimary,
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        actualSub,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: AppColors.textSecondary,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ],
+                const SizedBox(height: 2),
+                Text(
+                  predictedSub,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 11,
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 10,
+              vertical: 8,
+            ),
+            decoration: BoxDecoration(
+              color: AppColors.surface,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  actualTitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  actualSub,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ),
           ),
           const SizedBox(height: 10),
           Wrap(
@@ -1354,7 +1393,7 @@ class _SettledMatchTile extends StatelessWidget {
                 ),
               if (item.hitOver25 != null)
                 _HitChip(
-                  label: item.hitOver25! ? '✓ 2.5 Üst/Alt' : '✗ 2.5 Üst/Alt',
+                  label: '${item.hitOver25! ? '✓' : '✗'} $over25PickLabel',
                   hit: item.hitOver25!,
                 ),
               if (item.hitHtFtTop1 != null)
