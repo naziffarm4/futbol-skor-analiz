@@ -5,6 +5,7 @@ import '../config/theme.dart';
 import '../models/coupon_model.dart';
 import '../models/league_model.dart';
 import '../models/track_record_model.dart';
+import '../widgets/glossary_sheet.dart';
 import 'coupons_screen.dart';
 
 class TrackRecordScreen extends StatelessWidget {
@@ -49,6 +50,20 @@ class TrackRecordScreen extends StatelessWidget {
           'Canlı Performans Karnesi',
           overflow: TextOverflow.ellipsis,
         ),
+        actions: [
+          IconButton(
+            key: const ValueKey('open_glossary_button'),
+            visualDensity: VisualDensity.compact,
+            style: IconButton.styleFrom(
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              minimumSize: const Size(30, 30),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+            ),
+            tooltip: 'Terimler Sözlüğü',
+            onPressed: () => showGlossarySheet(context),
+            icon: const Icon(Icons.help_outline_rounded, size: 18),
+          ),
+        ],
       ),
       body: SingleChildScrollView(
         key: const ValueKey('track_record_scroll'),
@@ -221,24 +236,30 @@ class TrackRecordScreen extends StatelessWidget {
             runSpacing: 6,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: AppColors.cardElevated,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: AppColors.border),
-                ),
-                child: Text(
-                  'T = ${cal.temperature.toStringAsFixed(2)}',
-                  style: const TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.cardElevated,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: AppColors.border),
+                    ),
+                    child: Text(
+                      'T = ${cal.temperature.toStringAsFixed(2)}',
+                      style: const TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
                   ),
-                ),
+                  InfoBadgeButton(code: 'TEMP', iconSize: 13),
+                ],
               ),
               Container(
                 padding: const EdgeInsets.symmetric(
@@ -308,13 +329,19 @@ class TrackRecordScreen extends StatelessWidget {
                 alignment: WrapAlignment.spaceBetween,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  const Text(
-                    'Doğrulama Log-Loss',
-                    style: TextStyle(
-                      color: AppColors.textSecondary,
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                    ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: const [
+                      Text(
+                        'Doğrulama Log-Loss',
+                        style: TextStyle(
+                          color: AppColors.textSecondary,
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      InfoBadgeButton(code: 'LOGLOSS', iconSize: 13),
+                    ],
                   ),
                   Text(
                     'Önce: ${_fmtDec(cal.logLossBefore)} -> Sonra: ${_fmtDec(cal.logLossAfter)}',
@@ -409,6 +436,7 @@ class TrackRecordScreen extends StatelessWidget {
               Expanded(
                 child: _MetricTile(
                   label: 'Sanal Kasa %ROI',
+                  termCode: 'ROI',
                   value: b.formattedRoi,
                   subtitle: 'İsabet: ${b.formattedWinRate}',
                   valueColor: roiColor,
@@ -659,6 +687,7 @@ class TrackRecordScreen extends StatelessWidget {
               Expanded(
                 child: _MetricTile(
                   label: '1X2 RPS',
+                  termCode: 'RPS',
                   value: _fmtDec(m.rps1x2),
                   subtitle:
                       'Brier ${_fmtDec(m.brier1x2, 3)} • LL ${_fmtDec(m.logLoss1x2, 2)}',
@@ -673,6 +702,7 @@ class TrackRecordScreen extends StatelessWidget {
               Expanded(
                 child: _MetricTile(
                   label: '2.5 Üst/Alt İsabet',
+                  termCode: 'BRIER',
                   value: _fmtPct(m.hitOver25Rate),
                   subtitle:
                       '${m.hitOver25Count}/${m.matchesCount} • Brier ${_fmtDec(m.brierOver25, 3)}',
@@ -683,6 +713,7 @@ class TrackRecordScreen extends StatelessWidget {
               Expanded(
                 child: _MetricTile(
                   label: 'KG Var/Yok',
+                  termCode: 'KG',
                   value: _fmtPct(m.hitBttsRate),
                   subtitle: '${m.hitBttsCount}/${m.matchesCount} maç',
                   valueColor: AppColors.textPrimary,
@@ -696,6 +727,7 @@ class TrackRecordScreen extends StatelessWidget {
               Expanded(
                 child: _MetricTile(
                   label: "9'lu İY/MS Top-1",
+                  termCode: 'IYMS',
                   value: htTop1Val,
                   subtitle: htTop1Sub,
                   valueColor:
@@ -767,6 +799,7 @@ class TrackRecordScreen extends StatelessWidget {
                   ),
                 ),
               ),
+              InfoBadgeButton(code: 'VALUE', iconSize: 14),
             ],
           ),
           const SizedBox(height: 8),
@@ -1085,12 +1118,14 @@ class _MetricTile extends StatelessWidget {
   final String value;
   final String subtitle;
   final Color valueColor;
+  final String? termCode;
 
   const _MetricTile({
     required this.label,
     required this.value,
     required this.subtitle,
     required this.valueColor,
+    this.termCode,
   });
 
   @override
@@ -1105,15 +1140,27 @@ class _MetricTile extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: AppColors.textSecondary,
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (termCode != null)
+                InfoBadgeButton(
+                  key: ValueKey('term_badge_$termCode'),
+                  code: termCode!,
+                  iconSize: 13,
+                ),
+            ],
           ),
           const SizedBox(height: 5),
           Text(

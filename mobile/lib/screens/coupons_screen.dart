@@ -4,6 +4,7 @@ import '../config/constants.dart';
 import '../config/theme.dart';
 import '../models/coupon_model.dart';
 import '../models/track_record_model.dart';
+import '../widgets/glossary_sheet.dart';
 import 'track_record_screen.dart';
 
 class CouponsScreen extends StatelessWidget {
@@ -48,6 +49,20 @@ class CouponsScreen extends StatelessWidget {
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
+        actions: [
+          IconButton(
+            key: const ValueKey('open_glossary_button'),
+            visualDensity: VisualDensity.compact,
+            style: IconButton.styleFrom(
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              minimumSize: const Size(30, 30),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+            ),
+            tooltip: 'Terimler Sözlüğü',
+            onPressed: () => showGlossarySheet(context),
+            icon: const Icon(Icons.help_outline_rounded, size: 18),
+          ),
+        ],
       ),
       body: SingleChildScrollView(
         key: const ValueKey('coupons_scroll'),
@@ -232,15 +247,15 @@ class CouponsScreen extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const Row(
+          Row(
             children: [
-              Icon(
+              const Icon(
                 Icons.account_balance_wallet_rounded,
                 size: 18,
                 color: AppColors.neonGreen,
               ),
-              SizedBox(width: 8),
-              Expanded(
+              const SizedBox(width: 8),
+              const Expanded(
                 child: Text(
                   'Sanal Kasa & %ROI Özeti',
                   maxLines: 1,
@@ -252,6 +267,7 @@ class CouponsScreen extends StatelessWidget {
                   ),
                 ),
               ),
+              InfoBadgeButton(code: 'ROI', iconSize: 14),
             ],
           ),
           const SizedBox(height: 14),
@@ -625,6 +641,7 @@ class _CouponCard extends StatelessWidget {
               _CouponPill(
                 text: coupon.mbsBadgeLabel,
                 color: mbsColor,
+                termCode: 'MBS',
               ),
               _CouponPill(
                 text: sourceLabel,
@@ -717,6 +734,7 @@ class _CouponCard extends StatelessWidget {
                     Expanded(
                       child: _FooterMetric(
                         label: 'Birleşik Model & EV',
+                        termCode: 'EV',
                         value:
                             '${coupon.formattedCombinedProb} • ${coupon.formattedCombinedEv}',
                         valueColor: coupon.combinedEv >= 0
@@ -835,10 +853,12 @@ class _CouponLegTile extends StatelessWidget {
               _CouponPill(
                 text: leg.formattedEv,
                 color: evPositive ? AppColors.neonGreen : AppColors.neonOrange,
+                termCode: 'EV',
               ),
               _CouponPill(
-                text: leg.mbsLabel,
+                text: leg.mbs == 1 ? 'MBS 1 (Tek Maç)' : leg.mbsLabel,
                 color: AppColors.textSecondary,
+                termCode: 'MBS',
               ),
               _CouponPill(
                 text: leg.statusLabelTr,
@@ -860,15 +880,17 @@ class _CouponLegTile extends StatelessWidget {
 class _CouponPill extends StatelessWidget {
   final String text;
   final Color color;
+  final String? termCode;
 
   const _CouponPill({
     required this.text,
     required this.color,
+    this.termCode,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    final pill = Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3.5),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.14),
@@ -884,6 +906,17 @@ class _CouponPill extends StatelessWidget {
         ),
       ),
     );
+    if (termCode == null) return pill;
+    // (i) rozetli terim yardımı: tüm pill dokunulabilir.
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: ValueKey('term_badge_$termCode'),
+        borderRadius: BorderRadius.circular(7),
+        onTap: () => showTermHelpSheet(context, termCode!),
+        child: pill,
+      ),
+    );
   }
 }
 
@@ -891,11 +924,13 @@ class _FooterMetric extends StatelessWidget {
   final String label;
   final String value;
   final Color valueColor;
+  final String? termCode;
 
   const _FooterMetric({
     required this.label,
     required this.value,
     required this.valueColor,
+    this.termCode,
   });
 
   @override
@@ -903,15 +938,23 @@ class _FooterMetric extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            color: AppColors.textMuted,
-            fontSize: 10.5,
-            fontWeight: FontWeight.w600,
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: AppColors.textMuted,
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            if (termCode != null)
+              InfoBadgeButton(code: termCode!, iconSize: 13),
+          ],
         ),
         const SizedBox(height: 2),
         Text(

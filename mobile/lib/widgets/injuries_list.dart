@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../config/theme.dart';
 import '../models/injury_model.dart';
+import 'glossary_sheet.dart';
 
 class InjuriesList extends StatelessWidget {
   final String homeTeamName;
@@ -193,19 +194,27 @@ class _InjuryTile extends StatelessWidget {
         children: [
           Row(
             children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                decoration: BoxDecoration(
-                  color: posColor.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: posColor.withValues(alpha: 0.5)),
-                ),
-                child: Text(
-                  injury.position.code,
-                  style: TextStyle(
-                    color: posColor,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
+              // Pozisyon rozeti dokunulabilir: GK/DEF/MID/FW açıklamasını açar.
+              GestureDetector(
+                key: ValueKey('pos_badge_${injury.position.code}'),
+                onTap: () => showTermHelpSheet(context, injury.position.code),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: posColor.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: posColor.withValues(alpha: 0.5)),
+                  ),
+                  child: Text(
+                    injury.position.code,
+                    style: TextStyle(
+                      color: posColor,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
                 ),
               ),
@@ -247,18 +256,26 @@ class _InjuryTile extends StatelessWidget {
                 ),
               ],
               const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                decoration: BoxDecoration(
-                  color: impColor.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  injury.impactLevel.code,
-                  style: TextStyle(
-                    color: impColor,
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w800,
+              // Etki rozeti dokunulabilir: etki açıklamasını açar.
+              GestureDetector(
+                key: const ValueKey('term_badge_IMPACT'),
+                onTap: () => showTermHelpSheet(context, 'IMPACT'),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: impColor.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    injury.impactLevel.code,
+                    style: TextStyle(
+                      color: impColor,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
                 ),
               ),

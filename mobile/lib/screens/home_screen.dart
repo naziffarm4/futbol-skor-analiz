@@ -6,6 +6,7 @@ import '../models/league_model.dart';
 import '../models/match_model.dart';
 import '../services/bulletin_api_service.dart';
 import '../widgets/data_transparency_banner.dart';
+import '../widgets/glossary_sheet.dart';
 import '../widgets/match_card.dart';
 import 'coupons_screen.dart';
 import 'match_detail_screen.dart';
@@ -227,6 +228,18 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
             ],
+            IconButton(
+              key: const ValueKey('open_glossary_button'),
+              visualDensity: VisualDensity.compact,
+              style: IconButton.styleFrom(
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                minimumSize: const Size(30, 30),
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+              ),
+              tooltip: 'Terimler Sözlüğü',
+              onPressed: () => showGlossarySheet(context),
+              icon: const Icon(Icons.help_outline_rounded, size: 18),
+            ),
             IconButton(
               visualDensity: VisualDensity.compact,
               style: IconButton.styleFrom(

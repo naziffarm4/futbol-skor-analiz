@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import 'glossary_sheet.dart';
 import '../config/theme.dart';
 import '../models/prediction_model.dart';
 
@@ -528,6 +529,7 @@ class MarketComparisonCard extends StatelessWidget {
                     ),
                   ),
                 ),
+                InfoBadgeButton(code: 'VALUE', iconSize: 14),
                 if (comparison.bookmakerCount > 0) ...[
                   const SizedBox(width: 6),
                   Container(
@@ -851,15 +853,15 @@ class HtFtProbabilityBar extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Row(
+            Row(
               children: [
-                Icon(
+                const Icon(
                   Icons.timeline_rounded,
                   color: AppColors.neonBlue,
                   size: 20,
                 ),
-                SizedBox(width: 8),
-                Expanded(
+                const SizedBox(width: 8),
+                const Expanded(
                   child: Text(
                     'En Olası 3 İY/MS Senaryosu',
                     style: TextStyle(
@@ -869,6 +871,7 @@ class HtFtProbabilityBar extends StatelessWidget {
                     ),
                   ),
                 ),
+                InfoBadgeButton(code: 'IYMS', iconSize: 14),
               ],
             ),
             const SizedBox(height: 14),

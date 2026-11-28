@@ -6,6 +6,7 @@ import '../models/league_model.dart';
 import '../models/match_model.dart';
 import '../widgets/analysis_section.dart';
 import '../widgets/data_transparency_banner.dart';
+import '../widgets/glossary_sheet.dart';
 import '../widgets/injuries_list.dart';
 import '../widgets/match_card.dart';
 import '../widgets/rating_comparison_bar.dart';
@@ -51,6 +52,20 @@ class MatchDetailScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(
         title: Text('${league.flag} ${league.name} • ${match.round}. Hafta'),
+        actions: [
+          IconButton(
+            key: const ValueKey('open_glossary_button'),
+            visualDensity: VisualDensity.compact,
+            style: IconButton.styleFrom(
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              minimumSize: const Size(30, 30),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+            ),
+            tooltip: 'Terimler Sözlüğü',
+            onPressed: () => showGlossarySheet(context),
+            icon: const Icon(Icons.help_outline_rounded, size: 18),
+          ),
+        ],
       ),
       body: SingleChildScrollView(
         key: const ValueKey('match_detail_scroll'),
@@ -275,6 +290,7 @@ class _HeroMatchBanner extends StatelessWidget {
                 color: AppColors.neonOrange,
                 borderColor: AppColors.neonOrange.withValues(alpha: 0.55),
                 backgroundColor: AppColors.neonOrange.withValues(alpha: 0.15),
+                termCode: 'IYMS',
               ),
               _HeroStatPill(
                 text: match.prediction.confidenceLabel,
@@ -295,17 +311,19 @@ class _HeroStatPill extends StatelessWidget {
   final Color color;
   final Color borderColor;
   final Color backgroundColor;
+  final String? termCode;
 
   const _HeroStatPill({
     required this.text,
     required this.color,
     required this.borderColor,
     required this.backgroundColor,
+    this.termCode,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
+    final pill = Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
         color: backgroundColor,
@@ -319,6 +337,17 @@ class _HeroStatPill extends StatelessWidget {
           fontSize: 11.5,
           fontWeight: FontWeight.w800,
         ),
+      ),
+    );
+    if (termCode == null) return pill;
+    // Terim rozetli pill: dokununca tekil sözlük kartı açılır.
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        key: ValueKey('term_badge_$termCode'),
+        borderRadius: BorderRadius.circular(20),
+        onTap: () => showTermHelpSheet(context, termCode!),
+        child: pill,
       ),
     );
   }

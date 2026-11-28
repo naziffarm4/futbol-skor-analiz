@@ -10,6 +10,7 @@ import 'package:http/testing.dart';
 import 'package:intl/date_symbol_data_local.dart';
 
 import 'package:futbol_skor_bulteni/config/constants.dart';
+import 'package:futbol_skor_bulteni/config/glossary.dart';
 import 'package:futbol_skor_bulteni/config/theme.dart';
 import 'package:futbol_skor_bulteni/main.dart';
 import 'package:futbol_skor_bulteni/models/analysis_model.dart';
@@ -2821,7 +2822,7 @@ void main() {
         expect(find.text('Saf Model: %58.2'), findsOneWidget);
         expect(find.text('EV: +%7.7'), findsOneWidget);
         expect(find.text('EV: -%3.1'), findsOneWidget);
-        expect(find.text('MBS 1'), findsWidgets);
+        expect(find.text('MBS 1 (Tek Maç)'), findsWidgets);
         expect(find.text('5.42'), findsWidgets);
         expect(find.text('100 Puan'), findsWidgets);
         expect(find.text('542 Puan'), findsWidgets);
@@ -2910,6 +2911,436 @@ void main() {
           ),
           findsOneWidget,
         );
+      },
+    );
+  });
+
+  group('GÖREV-19 Terimler Sözlüğü & Bilgi İpuçları', () {
+    test(
+      'Test 27: GÖREV-19 Glossary verisi: 21 terim, dolu tanım/örnek, findTerm ve Türkçe arama',
+      () {
+        expect(kGlossaryTerms, hasLength(21));
+        for (final term in kGlossaryTerms) {
+          expect(term.code, isNotEmpty);
+          expect(term.title, isNotEmpty);
+          expect(term.definition, isNotEmpty);
+          expect(term.example, isNotEmpty);
+          expect(GlossaryCategory.values, contains(term.category));
+        }
+
+        final ev = findTerm('EV');
+        expect(ev, isNotNull);
+        expect(ev!.definition, isNotEmpty);
+        expect(ev.example, isNotEmpty);
+        expect(ev.title, 'EV (Beklenen Değer)');
+
+        final mbsResults = searchGlossaryTerms('mbs');
+        expect(mbsResults.map((t) => t.code), contains('MBS'));
+
+        final kaleciResults = searchGlossaryTerms('KALECİ');
+        expect(kaleciResults.map((t) => t.code), contains('GK'));
+
+        // 'İY/MS' gösterim etiketiyle de terim bulunmalıdır (title eşleşmesi).
+        expect(findTerm('İY/MS')?.code, 'IYMS');
+      },
+    );
+
+    testWidgets(
+      'Test 28: GÖREV-19 360x800\'de Home sözlük sheet\'i: arama (ROI filtresi), kategori chip filtresi ve MBS/EV/ROI/RPS/İY-MS tanım kartları',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final service = _createSuccessService(realBulletinBytes);
+        await tester.pumpWidget(FutbolBulteniApp(service: service));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        await tester.tap(
+          find.byKey(const ValueKey('open_glossary_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const ValueKey('glossary_sheet')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('glossary_search_field')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const ValueKey('glossary_list')), findsOneWidget);
+
+        // 1. Arama filtresi: 'ROI' yalnızca ROI terimini bırakır
+        await tester.enterText(
+          find.byKey(const ValueKey('glossary_search_field')),
+          'ROI',
+        );
+        await tester.pump();
+        expect(find.text('ROI (Sanal Kasa Getiri Yüzdesi)'), findsOneWidget);
+        expect(find.text('MBS (Minimum Bahis Sayısı)'), findsNothing);
+        expect(tester.takeException(), isNull);
+        await tester.enterText(
+          find.byKey(const ValueKey('glossary_search_field')),
+          '',
+        );
+        await tester.pump();
+
+        // 2. Kategori chip filtresi: 'Karne & Model' filtresi çalışır
+        final karneChip = find.text('Karne & Model');
+        await tester.ensureVisible(karneChip);
+        await tester.pumpAndSettle();
+        await tester.tap(karneChip);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        final glossaryScrollable = find
+            .descendant(
+              of: find.byKey(const ValueKey('glossary_list')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        final rpsFinder = find.text('RPS (Sıralı Olasılık Hatası)');
+        await tester.scrollUntilVisible(
+          rpsFinder,
+          100,
+          scrollable: glossaryScrollable,
+        );
+        expect(rpsFinder, findsOneWidget);
+        expect(find.text('MBS (Minimum Bahis Sayısı)'), findsNothing);
+        await tester.pumpAndSettle();
+
+        // Filtreyi sıfırla
+        final tumuChip = find.text('Tümü');
+        await tester.ensureVisible(tumuChip);
+        await tester.pumpAndSettle();
+        await tester.tap(tumuChip);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // 3. Tanım kartları: arama -> tile'a tap -> tanım metni + Örnek
+        const termChecks = <(String, String, String)>[
+          (
+            'MBS',
+            'MBS (Minimum Bahis Sayısı)',
+            'belirleyen barajdır',
+          ),
+          ('EV', 'EV (Beklenen Değer)', 'uzun vadeli getiridir'),
+          (
+            'ROI',
+            'ROI (Sanal Kasa Getiri Yüzdesi)',
+            'yatırdığın puanın verimlidir',
+          ),
+          ('RPS', 'RPS (Sıralı Olasılık Hatası)', 'kadar iyi öngörüyorsa'),
+          ('IYMS', 'İY/MS (İlk Yarı / Maç Sonu)', '9 senaryolu pazar'),
+        ];
+        for (final (query, title, definitionSnippet) in termChecks) {
+          await tester.enterText(
+            find.byKey(const ValueKey('glossary_search_field')),
+            query,
+          );
+          await tester.pump();
+          expect(
+            find.text(title),
+            findsOneWidget,
+            reason: 'Arama "$query" başlığı bulmalı: $title',
+          );
+          await tester.tap(find.text(title));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(
+            find.byKey(ValueKey('term_help_sheet_$query')),
+            findsOneWidget,
+            reason: 'Terim kartı açılmalı: $query',
+          );
+          expect(
+            find.textContaining(definitionSnippet),
+            findsOneWidget,
+            reason: 'Tanım metni görünmeli: $query',
+          );
+          expect(find.textContaining('Örnek: '), findsWidgets);
+          // Listeye geri dön
+          await tester.tap(find.text('Listeye Dön'));
+          await tester.pumpAndSettle();
+        }
+      },
+    );
+
+    testWidgets(
+      'Test 29: GÖREV-19 360x800\'de CouponsScreen term_badge_EV ipucu sheet\'i ve açık sözlükle sıfır taşma',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final payload = jsonDecode(realBulletinRaw) as Map<String, dynamic>;
+        const bankrollMap = <String, dynamic>{
+          'initial_bankroll': 1000.0,
+          'unit_stake': 100.0,
+          'current_bankroll': 1100.0,
+          'net_profit': 100.0,
+          'total_staked': 100.0,
+          'total_returned': 200.0,
+          'roi_pct': 100.0,
+          'won_coupons_count': 1,
+          'lost_coupons_count': 0,
+          'settled_coupons_count': 1,
+          'pending_coupons_count': 1,
+          'win_rate': 1.0,
+        };
+        payload['coupons'] = <String, dynamic>{
+          'schema_version': 1,
+          'generated_at': '2026-04-17T07:00:00+00:00',
+          'model_version': 'dc-v4.1',
+          'disclaimer': 'Sanal Simülasyon (Paper-Trading) — Gerçek para içermez.',
+          'bankroll': bankrollMap,
+          'active_coupons': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'coupon_id': '2026-W16:model_single',
+              'coupon_type': 'model_3fold',
+              'title': 'Banko / Dengeli Model Kuponu',
+              'round_key': '2026-W16',
+              'model_version': 'dc-v4.1',
+              'frozen_at': '2026-04-17T07:00:00+00:00',
+              'status': 'PENDING',
+              'mbs_required': 1,
+              'legs_count': 1,
+              'mbs_satisfied': true,
+              'odds_source': 'Iddaa-TR',
+              'stake': 100.0,
+              'total_odds': 1.85,
+              'combined_model_prob': 0.582,
+              'combined_ev': 0.0767,
+              'potential_return': 185.0,
+              'selections': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'match_key': 'super-lig:2026-04-19:gs-vs-fb',
+                  'league_id': 'super-lig',
+                  'league_name': 'Süper Lig',
+                  'home_team': 'Galatasaray',
+                  'away_team': 'Fenerbahçe',
+                  'kickoff_utc': '2026-04-19T16:00:00+00:00',
+                  'market': '1X2',
+                  'selection': 'MS 1',
+                  'selection_code': '1',
+                  'odds': 1.85,
+                  'model_prob': 0.582,
+                  'edge_ev': 0.0767,
+                  'mbs': 1,
+                  'odds_source': 'Iddaa-TR',
+                  'leg_status': 'PENDING',
+                  'actual_result': null,
+                },
+              ],
+            },
+          ],
+          'settled_coupons': const <dynamic>[],
+        };
+
+        final service = _createSuccessService(utf8.encode(jsonEncode(payload)));
+        await tester.pumpWidget(FutbolBulteniApp(service: service));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        await tester.tap(find.byKey(const ValueKey('open_coupons_button')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byType(CouponsScreen), findsOneWidget);
+        expect(find.text('EV: +%7.7'), findsWidgets);
+
+        // term_badge_EV -> term_help_sheet_EV açılır ve tanım görünür
+        final evBadge = find.byKey(const ValueKey('term_badge_EV')).first;
+        await tester.ensureVisible(evBadge);
+        await tester.pumpAndSettle();
+        await tester.tap(evBadge);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const ValueKey('term_help_sheet_EV')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('uzun vadeli getiridir'), findsOneWidget);
+        await tester.tap(find.byIcon(Icons.close_rounded));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('term_help_sheet_EV')),
+          findsNothing,
+        );
+
+        // 360x800'de sözlük sheet'i açıkken sıfır taşma
+        await tester.tap(
+          find.byKey(const ValueKey('open_glossary_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const ValueKey('glossary_sheet')), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Test 30: GÖREV-19 MatchDetail InjuriesList pos_badge_FW -> term_help_sheet_FW ipucu 360x800\'de taşmasız',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final match = MatchModel.fromJson(const <String, dynamic>{
+          'id': 501,
+          'league_id': 'super_lig',
+          'round': 14,
+          'match_date': '2026-11-29T17:00:00Z',
+          'status': 'SCHEDULED',
+          'home_team': <String, dynamic>{
+            'id': 1,
+            'name': 'Galatasaray',
+            'short_name': 'GS',
+          },
+          'away_team': <String, dynamic>{
+            'id': 2,
+            'name': 'Fenerbahçe',
+            'short_name': 'FB',
+          },
+          'prediction': <String, dynamic>{
+            'id': 501,
+            'match_id': 501,
+            'predicted_ht_home_score': 1,
+            'predicted_ht_away_score': 0,
+            'predicted_home_score': 2,
+            'predicted_away_score': 1,
+            'ht_ft_prediction': '1/1',
+            'confidence_rate': 0.58,
+            'top_scores_json': <Map<String, dynamic>>[
+              <String, dynamic>{'score': '2-1', 'prob': 0.145},
+              <String, dynamic>{'score': '1-0', 'prob': 0.118},
+              <String, dynamic>{'score': '1-1', 'prob': 0.105},
+            ],
+          },
+          'team_analysis': <String, dynamic>{
+            'id': 501,
+            'match_id': 501,
+            'match_overview_text': 'Ev sahibi üstün.',
+            'ht_ft_reasoning_text':
+                'İlk yarı baskısı 1/1 senaryosunu destekliyor.',
+            'home_analysis_text': 'Ev sahibi baskı yüksek.',
+            'away_analysis_text': 'Deplasman geçiş arıyor.',
+            'home_offense_rating': 74.0,
+            'home_defense_rating': 69.0,
+            'away_offense_rating': 68.0,
+            'away_defense_rating': 65.0,
+          },
+          'home_injuries': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'id': 10,
+              'team_id': 1,
+              'player_name': 'Mauro Icardi',
+              'position': 'FW',
+              'reason': 'Çapraz bağ yırtığı',
+              'return_date': '2027-03-01',
+              'impact_level': 'HIGH',
+            },
+          ],
+          'away_injuries': <dynamic>[],
+        });
+        final league = LeagueModel.fromJson(const <String, dynamic>{
+          'id': 'super_lig',
+          'name': 'Süper Lig',
+          'country': 'Turkey',
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: MatchDetailScreen(match: match, league: league),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final fwBadge = find.byKey(const ValueKey('pos_badge_FW'));
+        await tester.ensureVisible(fwBadge);
+        await tester.pumpAndSettle();
+        await tester.tap(fwBadge);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const ValueKey('term_help_sheet_FW')),
+          findsOneWidget,
+        );
+        expect(find.textContaining('golü atan oyuncu'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Test 31: GÖREV-19 TrackRecord term_badge_RPS ipucu sheet\'i ve açık sözlükle 360x800 sıfır taşma',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final record = TrackRecordModel.fromJson(const <String, dynamic>{
+          'schema_version': 1,
+          'model_version': 'dc_mle_v4_pure',
+          'pending_count': 28,
+          'settled_count': 8,
+          'overall_metrics': <String, dynamic>{
+            'matches_count': 8,
+            'ht_matches_count': 7,
+            'hit_1x2_count': 5,
+            'hit_1x2_rate': 0.625,
+            'rps_1x2': 0.1891,
+            'brier_1x2': 0.5522,
+            'log_loss_1x2': 0.9620,
+            'hit_over25_count': 5,
+            'hit_over25_rate': 0.6250,
+          },
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: TrackRecordScreen(trackRecord: record),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const ValueKey('track_record_metrics_card')),
+          findsOneWidget,
+        );
+
+        final rpsBadge = find.byKey(const ValueKey('term_badge_RPS'));
+        await tester.ensureVisible(rpsBadge);
+        await tester.pumpAndSettle();
+        await tester.tap(rpsBadge);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byKey(const ValueKey('term_help_sheet_RPS')),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('kadar iyi öngörüyorsa'),
+          findsOneWidget,
+        );
+        await tester.tap(find.byIcon(Icons.close_rounded));
+        await tester.pumpAndSettle();
+
+        // Karne ekranının AppBar sözlük butonu ile açık sözlük: sıfır taşma
+        await tester.tap(
+          find.byKey(const ValueKey('open_glossary_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byKey(const ValueKey('glossary_sheet')), findsOneWidget);
       },
     );
   });
