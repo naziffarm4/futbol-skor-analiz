@@ -11,11 +11,16 @@ from datetime import UTC, datetime, timedelta
 from engine.config import LeagueId
 from engine.models.schemas import Match, MatchStatus, Team
 from engine.predictors import (
+    DEFAULT_DC_CARRY_WEIGHT,
+    DEFAULT_DC_REG_LAMBDA,
+    DEFAULT_MARKET_BLEND_ALPHA,
+    DEFAULT_TIME_DECAY_XI,
     DcMatchSample,
     DixonColesParams,
     EloConfig,
     EloRatingSystem,
     PredictionService,
+    build_dc_samples_from_matches,
     build_team_ratings,
     dc_objective_and_grad,
     fit_dixon_coles_mle,
@@ -441,6 +446,80 @@ class DixonColesMleAndEloTests(unittest.TestCase):
         self.assertAlmostEqual(season_elo.get_rating(99), expected_promo, places=9)
         self.assertAlmostEqual(season_elo.get_rating(100), expected_promo, places=9)
         self.assertLess(season_elo.get_rating(99), 1500.0)
+
+    def test_locked_backtest_v4_production_hyperparameters(self) -> None:
+        """Backtest v4 optimal hiperparametreleri üretim varsayılanı olarak kilitli kalmalı."""
+        self.assertEqual(DEFAULT_DC_REG_LAMBDA, 18.0)
+        self.assertEqual(DEFAULT_DC_CARRY_WEIGHT, 1.0)
+        self.assertEqual(DEFAULT_TIME_DECAY_XI, 0.0035)
+        self.assertEqual(DEFAULT_MARKET_BLEND_ALPHA, 0.0)
+
+        teams = [
+            Team(id=tid, league_id=LeagueId.SUPER_LIG, name=f"Takim {tid}", short_name=f"T{tid}")
+            for tid in (1, 2, 3, 4)
+        ]
+        base_dt = datetime(2026, 8, 15, 19, 0, tzinfo=UTC)
+        rows = [
+            (1, 1, 1, 4, 3, 0),
+            (2, 1, 2, 3, 2, 1),
+            (3, 2, 3, 1, 0, 2),
+            (4, 2, 4, 2, 0, 3),
+            (5, 3, 1, 2, 2, 1),
+            (6, 3, 3, 4, 2, 0),
+        ]
+        played = [
+            Match(
+                id=mid,
+                league_id=LeagueId.SUPER_LIG,
+                home_team_id=h,
+                away_team_id=a,
+                match_date=base_dt + timedelta(days=rnd * 14),
+                round=rnd,
+                status=MatchStatus.FINISHED,
+                home_score=hs,
+                away_score=as_,
+            )
+            for mid, rnd, h, a, hs, as_ in rows
+        ]
+        scheduled = [
+            Match(
+                id=99,
+                league_id=LeagueId.SUPER_LIG,
+                home_team_id=1,
+                away_team_id=4,
+                match_date=base_dt + timedelta(days=56),
+                round=4,
+                status=MatchStatus.SCHEDULED,
+            )
+        ]
+
+        svc_res = PredictionService().run(
+            matches=[*played, *scheduled],
+            teams=teams,
+            persist=False,
+        )
+        expected_samples = build_dc_samples_from_matches(played, time_decay_xi=0.0035)
+        expected_dc = fit_dixon_coles_mle(
+            expected_samples,
+            team_ids=[1, 2, 3, 4],
+            reg_lambda=18.0,
+            carry_weight=1.0,
+        )
+        overfit_dc = fit_dixon_coles_mle(
+            expected_samples,
+            team_ids=[1, 2, 3, 4],
+            reg_lambda=1.5,
+            carry_weight=0.65,
+        )
+        exp_lam, exp_mu = expected_dc.fitted_expected_goals(1, 4)
+        overfit_lam, _ = overfit_dc.fitted_expected_goals(1, 4)
+
+        bundle = svc_res.bundles[0]
+        self.assertEqual(bundle.poisson.expected_home_goals, exp_lam)
+        self.assertEqual(bundle.poisson.expected_away_goals, exp_mu)
+        self.assertNotEqual(bundle.poisson.expected_home_goals, overfit_lam)
+        self.assertFalse(bundle.prediction.market_blended)
+        self.assertEqual(bundle.prediction.market_blend_weight, 0.0)
 
 
 if __name__ == "__main__":

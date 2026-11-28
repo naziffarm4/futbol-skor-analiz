@@ -15,8 +15,8 @@ from engine.predictors.ratings import DEFAULT_TIME_DECAY_XI
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_DC_REG_LAMBDA: float = 1.5
-DEFAULT_DC_CARRY_WEIGHT: float = 0.65
+DEFAULT_DC_REG_LAMBDA: float = 18.0
+DEFAULT_DC_CARRY_WEIGHT: float = 1.0
 MIN_DC_RHO: float = -0.35
 MAX_DC_RHO: float = 0.25
 
