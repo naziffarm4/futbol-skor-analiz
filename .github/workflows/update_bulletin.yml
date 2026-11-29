@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # Yalnizca izole 'ledger' dalina (branch) defter kaydi itmek icindir; 'main' dalina asla yazilmaz
   pages: write
   id-token: write
 
@@ -22,10 +22,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
           cache: 'pip'
@@ -34,19 +34,15 @@ jobs:
       - name: Install dependencies
         run: pip install -r engine/requirements.txt
 
-      - name: Seed previous bulletin from GitHub Pages
+      - name: Seed previous bulletin and coupons from GitHub Pages
         run: |
           mkdir -p dist/ledger engine/data/ledger_backup
           PAGES_BASE="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}"
           curl -fsSL --max-time 15 "$PAGES_BASE/bulletin.json" -o dist/bulletin.json || rm -f dist/bulletin.json
           curl -fsSL --max-time 15 "$PAGES_BASE/coupons.json" -o dist/coupons.json || rm -f dist/coupons.json
-          curl -fsSL --max-time 15 "$PAGES_BASE/ledger/predictions_ledger.jsonl" -o dist/ledger/predictions_ledger.jsonl || rm -f dist/ledger/predictions_ledger.jsonl
-          curl -fsSL --max-time 15 "$PAGES_BASE/ledger/settled_results.jsonl" -o dist/ledger/settled_results.jsonl || rm -f dist/ledger/settled_results.jsonl
-          curl -fsSL --max-time 15 "$PAGES_BASE/ledger/coupons_ledger.jsonl" -o dist/ledger/coupons_ledger.jsonl || rm -f dist/ledger/coupons_ledger.jsonl
-          curl -fsSL --max-time 15 "$PAGES_BASE/ledger/settled_coupons.jsonl" -o dist/ledger/settled_coupons.jsonl || rm -f dist/ledger/settled_coupons.jsonl
 
       - name: Restore and save API cache and quota budget
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             engine/data/api_cache
@@ -56,36 +52,106 @@ jobs:
           restore-keys: |
             bulletin-api-quota-
 
-      - name: Merge Pages ledger seed with Actions cache backup
+      - name: Restore ledger from isolated git branch (fail-closed) and record baseline
         run: |
-          python - <<'PY'
-          from pathlib import Path
-          from engine.ledger import merge_jsonl_records
+          mkdir -p dist/ledger engine/data/ledger_backup
+          rc=0
+          git ls-remote --exit-code --heads origin refs/heads/ledger >/dev/null || rc=$?
 
-          merge_jsonl_records(
-              Path("dist/ledger/predictions_ledger.jsonl"),
-              Path("engine/data/ledger_backup/predictions_ledger.jsonl"),
-              key_fields=("match_key", "model_version"),
-              sort_field="frozen_at",
+          ORIGIN_LEDGER_EXISTS=0
+          ORIGIN_LEDGER_NONEMPTY=0
+
+          if [ "$rc" -eq 0 ]; then
+            ORIGIN_LEDGER_EXISTS=1
+            echo "Izole origin/ledger dali bulundu; fail-closed geri yukleme baslatiliyor..."
+            git fetch --no-tags --depth=1 origin +refs/heads/ledger:refs/remotes/origin/ledger || {
+              echo "HATA: origin/ledger fetch islemi basarisiz oldu (fail-closed)." >&2
+              exit 1
+            }
+            git archive refs/remotes/origin/ledger ledger | tar -x -C dist/ || {
+              echo "HATA: origin/ledger icinden ledger/*.jsonl dosyalari cikarilamadi (fail-closed)." >&2
+              exit 1
+            }
+            if git ls-tree -l refs/remotes/origin/ledger ledger/ | awk '$4 + 0 > 0 { found=1 } END { exit(found ? 0 : 1) }'; then
+              ORIGIN_LEDGER_NONEMPTY=1
+            fi
+          elif [ "$rc" -eq 2 ]; then
+            echo "origin/ledger dali henuz mevcut degil (ilk bootstrap); GitHub Pages ve Actions onbelleginden baslatiliyor..."
+            PAGES_BASE="https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}"
+            for fname in predictions_ledger.jsonl settled_results.jsonl coupons_ledger.jsonl settled_coupons.jsonl; do
+              curl -fsSL --max-time 15 "$PAGES_BASE/ledger/$fname" -o "dist/ledger/$fname" || rm -f "dist/ledger/$fname"
+            done
+          else
+            echo "HATA: git ls-remote origin/ledger sorgusu ag/yetki hatasi ile basarisiz oldu (exit=$rc, fail-closed)." >&2
+            exit 1
+          fi
+
+          ORIGIN_LEDGER_EXISTS="$ORIGIN_LEDGER_EXISTS" \
+          ORIGIN_LEDGER_NONEMPTY="$ORIGIN_LEDGER_NONEMPTY" \
+          python - <<'PY'
+          import json
+          import os
+          import shutil
+          import tempfile
+          from pathlib import Path
+          from engine.ledger import load_ledger_records, merge_jsonl_records
+
+          origin_exists = os.environ.get("ORIGIN_LEDGER_EXISTS") == "1"
+          origin_nonempty = os.environ.get("ORIGIN_LEDGER_NONEMPTY") == "1"
+
+          specs = (
+              ("predictions_ledger.jsonl", ("match_key", "model_version"), "frozen_at"),
+              ("settled_results.jsonl", ("match_key", "model_version"), "settled_at"),
+              ("coupons_ledger.jsonl", ("coupon_id", "model_version"), "frozen_at"),
+              ("settled_coupons.jsonl", ("coupon_id", "model_version"), "settled_at"),
           )
-          merge_jsonl_records(
-              Path("dist/ledger/settled_results.jsonl"),
-              Path("engine/data/ledger_backup/settled_results.jsonl"),
-              key_fields=("match_key", "model_version"),
-              sort_field="settled_at",
+
+          with tempfile.TemporaryDirectory() as tmpdir:
+              tmp_root = Path(tmpdir)
+              for fname, key_fields, sort_field in specs:
+                  primary = Path("dist/ledger") / fname
+                  backup = Path("engine/data/ledger_backup") / fname
+                  primary_records = load_ledger_records(primary)
+                  backup_records = load_ledger_records(backup)
+                  if not backup_records:
+                      continue
+                  tmp_out = tmp_root / fname
+                  merged = merge_jsonl_records(
+                      primary,
+                      backup,
+                      output_path=tmp_out,
+                      key_fields=key_fields,
+                      sort_field=sort_field,
+                  )
+                  # origin/ledger mevcutken yalnizca yedekte fazladan kayit varsa birlestir; bootstrap'ta kayit azaltmiyorsa birlestir
+                  should_apply = (
+                      len(merged) > len(primary_records)
+                      if origin_exists
+                      else (len(merged) >= len(primary_records) and len(merged) > 0)
+                  )
+                  if should_apply and tmp_out.is_file():
+                      primary.parent.mkdir(parents=True, exist_ok=True)
+                      shutil.copyfile(tmp_out, primary)
+
+          counts = {
+              fname: len(load_ledger_records(Path("dist/ledger") / fname))
+              for fname, _, _ in specs
+          }
+          if origin_exists and origin_nonempty and sum(counts.values()) == 0:
+              raise SystemExit(
+                  "HATA: origin/ledger icinde dolu defter dosyalari varken yuklenen kayit sayisi 0 (fail-closed)."
+              )
+
+          baseline_payload = {
+              "origin_ledger_exists": origin_exists,
+              "origin_ledger_nonempty": origin_nonempty,
+              "counts": counts,
+          }
+          Path("/tmp/ledger_baseline.json").write_text(
+              json.dumps(baseline_payload, indent=2),
+              encoding="utf-8",
           )
-          merge_jsonl_records(
-              Path("dist/ledger/coupons_ledger.jsonl"),
-              Path("engine/data/ledger_backup/coupons_ledger.jsonl"),
-              key_fields=("coupon_id", "model_version"),
-              sort_field="frozen_at",
-          )
-          merge_jsonl_records(
-              Path("dist/ledger/settled_coupons.jsonl"),
-              Path("engine/data/ledger_backup/settled_coupons.jsonl"),
-              key_fields=("coupon_id", "model_version"),
-              sort_field="settled_at",
-          )
+          print(f"Defter baslangic referansi kaydedildi: {counts}")
           PY
 
       - name: Export weekly football bulletin
@@ -94,8 +160,6 @@ jobs:
           THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
         run: |
           python -m engine.cli --export-bulletin dist/bulletin.json --ledger-dir dist/ledger
-          mkdir -p engine/data/ledger_backup
-          cp -f dist/ledger/*.jsonl engine/data/ledger_backup/ 2>/dev/null || true
 
       - name: Validate bulletin.json and generate static Pages site
         run: |
@@ -119,6 +183,7 @@ jobs:
               "total_played_matches",
               "leagues_meta",
               "calibration",
+              "experimental_markets",
               "track_record",
               "coupons",
               "leagues",
@@ -126,6 +191,10 @@ jobs:
           missing = required_keys - data.keys()
           if missing:
               raise SystemExit(f"HATA: Eksik bulten alanlari: {sorted(missing)}")
+          if not isinstance(data.get("experimental_markets"), list):
+              raise SystemExit("HATA: bulletin.experimental_markets liste olmali.")
+
+          from engine.ledger import load_ledger_records, verify_ledger_hash_chain
 
           track_record_path = dist_dir / "track_record.json"
           coupons_path = dist_dir / "coupons.json"
@@ -140,6 +209,38 @@ jobs:
           if not coupons_ledger_path.is_file():
               raise SystemExit("HATA: dist/ledger/coupons_ledger.jsonl bulunamadi.")
 
+          baseline_path = Path("/tmp/ledger_baseline.json")
+          if not baseline_path.is_file():
+              raise SystemExit("HATA: /tmp/ledger_baseline.json bulunamadi (fail-closed).")
+          baseline_payload = json.loads(baseline_path.read_text(encoding="utf-8"))
+          baseline_counts = baseline_payload.get("counts")
+          if not isinstance(baseline_counts, dict):
+              raise SystemExit("HATA: /tmp/ledger_baseline.json counts alani gecersiz.")
+
+          for fname in (
+              "predictions_ledger.jsonl",
+              "settled_results.jsonl",
+              "coupons_ledger.jsonl",
+              "settled_coupons.jsonl",
+          ):
+              fpath = dist_dir / "ledger" / fname
+              prev_count = int(baseline_counts.get(fname, 0))
+              if prev_count > 0 and not fpath.is_file():
+                  raise SystemExit(
+                      f"HATA: {fname} bulunamadi (onceki kayit sayisi: {prev_count}, fail-closed)."
+                  )
+              records = load_ledger_records(fpath)
+              new_count = len(records)
+              if new_count < prev_count:
+                  raise SystemExit(
+                      f"HATA: Defter kuculmesi tespit edildi ({fname}: {new_count} < {prev_count}). Fail-closed durduruluyor."
+                  )
+              chain_result = verify_ledger_hash_chain(records)
+              if not isinstance(chain_result, dict) or chain_result.get("valid") is not True:
+                  raise SystemExit(
+                      f"HATA: Defter hash zinciri butunlugu gecersiz ({fname}): {chain_result}"
+                  )
+
           coupons_file_data = json.loads(coupons_path.read_text(encoding="utf-8"))
           if not isinstance(coupons_file_data, dict):
               raise SystemExit("HATA: dist/coupons.json gecerli bir JSON sozlugu olmali.")
@@ -147,6 +248,8 @@ jobs:
           track_record = data.get("track_record")
           if not isinstance(track_record, dict):
               raise SystemExit("HATA: bulletin.track_record sozluk olmali.")
+          if not isinstance(track_record.get("shadow_ab_summary"), dict):
+              raise SystemExit("HATA: track_record.shadow_ab_summary sozluk olmali.")
           if not isinstance(data.get("calibration"), dict) or not isinstance(track_record.get("calibration"), dict):
               raise SystemExit("HATA: calibration alani hem bulletin hem track_record icinde sozluk olmali.")
           coupons_obj = data.get("coupons")
@@ -275,11 +378,50 @@ jobs:
           print(f"Dogrulama tamamlandi: 4 lig, {total_matches} mac, index.html ve .nojekyll hazir.")
           PY
 
+      - name: Persist immutable ledger to isolated git branch
+        run: |
+          mkdir -p engine/data/ledger_backup
+          cp -f dist/ledger/*.jsonl engine/data/ledger_backup/ 2>/dev/null || true
+
+          rm -rf /tmp/ledger-wt
+          git worktree prune
+          trap 'git worktree remove --force /tmp/ledger-wt 2>/dev/null || rm -rf /tmp/ledger-wt' EXIT
+
+          if git show-ref --verify --quiet refs/remotes/origin/ledger; then
+            git worktree add -B ledger /tmp/ledger-wt refs/remotes/origin/ledger
+          else
+            git worktree add --detach /tmp/ledger-wt
+            git -C /tmp/ledger-wt checkout --orphan ledger
+            git -C /tmp/ledger-wt rm -rf .
+          fi
+
+          mkdir -p /tmp/ledger-wt/ledger
+          for fname in predictions_ledger.jsonl settled_results.jsonl coupons_ledger.jsonl settled_coupons.jsonl; do
+            if [ -f "dist/ledger/$fname" ]; then
+              cp -f "dist/ledger/$fname" "/tmp/ledger-wt/ledger/$fname"
+            fi
+          done
+
+          git -C /tmp/ledger-wt config user.name "github-actions[bot]"
+          git -C /tmp/ledger-wt config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C /tmp/ledger-wt add ledger
+
+          if [ -n "$(git -C /tmp/ledger-wt status --porcelain)" ]; then
+            UTC_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            git -C /tmp/ledger-wt commit -m "chore(ledger): update immutable ledger ${UTC_TS} [skip ci]"
+            git -C /tmp/ledger-wt push origin HEAD:refs/heads/ledger
+          else
+            echo "Defter dosyalarinda degisiklik yok; yeni commit olusturulmadi."
+          fi
+
+          git worktree remove --force /tmp/ledger-wt
+          trap - EXIT
+
       - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: dist
 
@@ -288,4 +430,4 @@ jobs:
 
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4

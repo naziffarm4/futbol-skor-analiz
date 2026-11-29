@@ -74,7 +74,7 @@ python -m engine.backtest
 
 İlgili teknik belgeler ve doğrulama raporları:
 - Veri kaynakları, kota kalkanı ve uyumluluk mimarisi: [`docs/veri-kaynaklari.md`](docs/veri-kaynaklari.md)
-- Backtest v1 baz raporu: [`reports/backtest_v1.md`](reports/backtest_v1.md)
+- Backtest v1 baz raporu: [`reports/backtest_baseline.md`](reports/backtest_baseline.md)
 - Backtest v2 kalibrasyon ve piyasa harmanlama raporu: [`reports/backtest_v2.md`](reports/backtest_v2.md)
 - Backtest v3 holdout doğrulama raporu: [`reports/backtest_v3_holdout.md`](reports/backtest_v3_holdout.md)
 
