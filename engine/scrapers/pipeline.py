@@ -537,23 +537,57 @@ class IngestionPipeline:
     ) -> tuple[list[ScrapedTeam], dict[str, str]]:
         by_key: dict[str, ScrapedTeam] = {}
         key_to_canonical: dict[str, str] = {}
+        alias = TeamAliasResolver()
+        id_to_name: dict[int, str] = {}
+        next_alias_id = 1
 
         for st in fixture_teams:
             k = _team_lookup_key(st.name)
             if k and k not in by_key:
                 by_key[k] = st
                 key_to_canonical[k] = st.name
+                id_to_name[next_alias_id] = st.name
+                alias.register_teams(
+                    [
+                        Team(
+                            id=next_alias_id,
+                            league_id=league_id,
+                            name=st.name,
+                            short_name=st.short_name,
+                        )
+                    ]
+                )
+                next_alias_id += 1
 
         for raw_name in injury_team_names:
             norm_name = normalize_team_name(raw_name)
             k = _team_lookup_key(norm_name)
-            if k and k not in by_key:
-                by_key[k] = ScrapedTeam(
-                    league_id=league_id,
-                    name=norm_name,
-                    short_name=norm_name[:50],
-                )
-                key_to_canonical[k] = norm_name
+            if not k or k in by_key:
+                continue
+            if fixture_teams:
+                matched_id = alias.resolve_team_id(norm_name)
+                if matched_id is not None:
+                    key_to_canonical[k] = id_to_name[matched_id]
+                    continue
+            st_new = ScrapedTeam(
+                league_id=league_id,
+                name=norm_name,
+                short_name=norm_name[:50],
+            )
+            by_key[k] = st_new
+            key_to_canonical[k] = norm_name
+            id_to_name[next_alias_id] = norm_name
+            alias.register_teams(
+                [
+                    Team(
+                        id=next_alias_id,
+                        league_id=league_id,
+                        name=st_new.name,
+                        short_name=st_new.short_name,
+                    )
+                ]
+            )
+            next_alias_id += 1
 
         return list(by_key.values()), key_to_canonical
 

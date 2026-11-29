@@ -335,7 +335,7 @@ class TeamAliasResolver:
             self._key_to_display.setdefault(ck, tname)
             self._tokens_by_key[ck] = set(ck.split())
             if tid is not None:
-                self._key_to_team_id[ck] = tid
+                self._key_to_team_id.setdefault(ck, tid)
             if short:
                 sk = self.canonical_key(short)
                 if sk and sk != ck:
@@ -367,6 +367,8 @@ class TeamAliasResolver:
                         if token_score > best_score:
                             best_score = token_score
                             best_key = known_key
+                    elif (cand_tokens - ambiguous) and (known_tokens - ambiguous):
+                        continue
                 for ct in cand_tokens:
                     for kt in known_tokens:
                         if len(ct) >= 5 and len(kt) >= 5 and (f"{ct}spor" == kt or f"{kt}spor" == ct):

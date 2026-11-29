@@ -1158,6 +1158,44 @@ class EspnAndPipelineHtEnrichmentTests(unittest.TestCase):
         self.assertEqual(cycle.ingestion.iddaa_odds[(1, 2)]["odds_source"], "Iddaa-TR")
         self.assertEqual(len(cycle.ingestion.iddaa_odds), 3)
 
+    def test_merge_scraped_teams_prevents_phantom_injury_duplicates_under_tm_fallback(self) -> None:
+        from engine.scrapers.fixtures import ScrapedTeam
+        from engine.scrapers.pipeline import IngestionPipeline
+
+        pipe = IngestionPipeline(enable_multi_source=False)
+        try:
+            fixture_teams = [
+                ScrapedTeam(league_id=LeagueId.PREMIER_LEAGUE, name="Arsenal", short_name="Arsenal"),
+                ScrapedTeam(league_id=LeagueId.PREMIER_LEAGUE, name="Manchester City", short_name="Manchester City"),
+                ScrapedTeam(league_id=LeagueId.PREMIER_LEAGUE, name="Manchester United", short_name="Manchester United"),
+                ScrapedTeam(league_id=LeagueId.PREMIER_LEAGUE, name="Tottenham Hotspur", short_name="Tottenham Hotspur"),
+                ScrapedTeam(league_id=LeagueId.PREMIER_LEAGUE, name="AFC Bournemouth", short_name="AFC Bournemouth"),
+                ScrapedTeam(league_id=LeagueId.PREMIER_LEAGUE, name="Brighton & Hove Albion", short_name="Brighton & Hove Albion"),
+                ScrapedTeam(league_id=LeagueId.PREMIER_LEAGUE, name="Newcastle United", short_name="Newcastle United"),
+            ]
+            merged, key_map = pipe._merge_scraped_teams(
+                LeagueId.PREMIER_LEAGUE,
+                fixture_teams,
+                ["Man City", "Man Utd", "Spurs", "Bournemouth", "Brighton", "Newcastle"],
+            )
+            self.assertEqual(len(merged), 7)
+            self.assertEqual(key_map["man city"], "Manchester City")
+            self.assertEqual(key_map["man utd"], "Manchester United")
+            self.assertEqual(key_map["spurs"], "Tottenham Hotspur")
+            self.assertEqual(key_map["bournemouth"], "AFC Bournemouth")
+            self.assertEqual(key_map["brighton"], "Brighton & Hove Albion")
+            self.assertEqual(key_map["newcastle"], "Newcastle United")
+
+            # Kısmi kadroda aynı şehirdeki farklı kulüp yanlış birleştirilmemeli
+            partial_merged, _ = pipe._merge_scraped_teams(
+                LeagueId.PREMIER_LEAGUE,
+                [ScrapedTeam(league_id=LeagueId.PREMIER_LEAGUE, name="Manchester City", short_name="Manchester City")],
+                ["Manchester United"],
+            )
+            self.assertEqual([t.name for t in partial_merged], ["Manchester City", "Manchester United"])
+        finally:
+            pipe.close()
+
 
 if __name__ == "__main__":
     unittest.main()
