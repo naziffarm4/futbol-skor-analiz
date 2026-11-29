@@ -2127,7 +2127,8 @@ void main() {
         expect(find.text('Gerçek: 2-0 (MS 1)'), findsOneWidget);
         expect(find.text('✓ 1X2'), findsOneWidget);
         expect(find.text('✗ 2.5 Üst'), findsOneWidget);
-        expect(find.text('✓ İY/MS Top-1'), findsOneWidget);
+        expect(find.text('✗ KG'), findsOneWidget);
+        expect(find.text('✓ İY/MS'), findsOneWidget);
         expect(find.text('RPS 0.1152'), findsOneWidget);
       },
     );
@@ -3523,9 +3524,9 @@ void main() {
         expect(find.text('0 Tuttu / 0 Yattı'), findsOneWidget);
         expect(find.textContaining('0Kyb'), findsNothing);
 
-        // 2. Log-Loss açık yazılır, "LL " kısaltması görünmez
+        // 2. Log-Loss açık yazılır ("LL " kısaltması görünmez) ve İY/MS Top-3 alt bilgisi net yazılır
         expect(find.textContaining('Log-Loss 0.99'), findsOneWidget);
-        expect(find.textContaining('Log-Loss 2.04'), findsOneWidget);
+        expect(find.text('4/7 ilk 3 aday içinde'), findsOneWidget);
         expect(find.textContaining('• LL '), findsNothing);
 
         // 3. "2.5 Üst/Alt İsabet" rozeti term_help_sheet_O25 açar (BRIER değil!)
@@ -3590,6 +3591,226 @@ void main() {
 
         expect(find.text('✓ 2.5 Üst/Alt'), findsNothing);
         expect(find.text('✗ 2.5 Üst/Alt'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Test 34: GÖREV-20 360x800 dürüst karne rozetleri (kaçan İY/MS asla yeşil ✓ almaz, İlk 3 adaydaydı nötr bilgi rozeti ve açık KG Var/Yok) sıfır taşmayla çalışır',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        // Model geri uyumluluk ve p_btts_yes / top_ht_ft_codes JSON sözleşmesi
+        final parsedFromJson = SettledMatchItem.fromJson(const <String, dynamic>{
+          'match_key': 'premier_league|2026-2027|manutd|brentford|2026-11-28',
+          'league_id': 'premier_league',
+          'league_name': 'Premier League',
+          'season': '2026-2027',
+          'round': 14,
+          'kickoff_utc': '2026-11-28T15:00:00+00:00',
+          'frozen_at': '2026-11-27T12:00:00+00:00',
+          'settled_at': '2026-11-28T17:10:00+00:00',
+          'home_team': 'Manchester United',
+          'away_team': 'Brentford',
+          'predicted_score': '2-1',
+          'actual_score': '0-4',
+          'predicted_ht_ft': '1/1',
+          'actual_ht_ft': '2/2',
+          'predicted_1x2': '1',
+          'actual_1x2': '2',
+          'p_home': 0.45,
+          'p_draw': 0.25,
+          'p_away': 0.30,
+          'p_over25': 0.58,
+          'p_btts_yes': 0.56,
+          'top_ht_ft_codes': <dynamic>[' 1/1 ', '2/2', '', null, 'X/1'],
+          'hit_1x2': false,
+          'hit_over25': true,
+          'hit_btts': false,
+          'hit_ht_ft_top1': false,
+          'hit_ht_ft_top3': true,
+          'rps_1x2': 0.3125,
+        });
+        expect(parsedFromJson.pBttsYes, closeTo(0.56, 1e-9));
+        expect(parsedFromJson.topHtFtCodes, const <String>['1/1', '2/2', 'X/1']);
+
+        final legacyItem = SettledMatchItem.fromJson(const <String, dynamic>{
+          'match_key': 'legacy',
+          'league_id': 'super_lig',
+          'league_name': 'Süper Lig',
+          'season': '2026-2027',
+          'round': 1,
+          'top_ht_ft_codes': 'bozuk',
+        });
+        expect(legacyItem.pBttsYes, isNull);
+        expect(legacyItem.topHtFtCodes, isEmpty);
+
+        // Senaryo 1: Gerçek hata vakası (Manchester United vs Brentford: 1/1 tahmini yattı, gerçek 2/2, Top-3 içinde)
+        const missedTop3Item = SettledMatchItem(
+          matchKey: 'premier_league|2026-2027|manutd|brentford|2026-11-28',
+          leagueId: 'premier_league',
+          leagueName: 'Premier League',
+          season: '2026-2027',
+          round: 14,
+          kickoffUtc: '2026-11-28T15:00:00+00:00',
+          frozenAt: '2026-11-27T12:00:00+00:00',
+          settledAt: '2026-11-28T17:10:00+00:00',
+          homeTeam: 'Manchester United',
+          awayTeam: 'Brentford',
+          predictedScore: '2-1',
+          actualScore: '0-4',
+          predictedHtFt: '1/1',
+          actualHtFt: '2/2',
+          predicted1x2: '1',
+          actual1x2: '2',
+          pHome: 0.45,
+          pDraw: 0.25,
+          pAway: 0.30,
+          pOver25: 0.58,
+          pBttsYes: 0.56,
+          hit1x2: false,
+          hitOver25: true,
+          hitBtts: false,
+          hitHtFtTop1: false,
+          hitHtFtTop3: true,
+          topHtFtCodes: <String>['1/1', '2/2', 'X/1'],
+          rps1x2: 0.3125,
+        );
+
+        final missedRecord = TrackRecordModel(
+          settledCount: 1,
+          htSettledCount: 1,
+          overallMetrics: const TrackRecordMetrics(
+            matchesCount: 1,
+            htMatchesCount: 1,
+            hitHtFtTop1Count: 0,
+            hitHtFtTop1Rate: 0.0,
+            hitHtFtTop3Count: 1,
+            hitHtFtTop3Rate: 1.0,
+          ),
+          recentSettled: const <SettledMatchItem>[missedTop3Item],
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: TrackRecordScreen(trackRecord: missedRecord),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(find.text('1/1 ilk 3 aday içinde'), findsOneWidget);
+
+        await tester.ensureVisible(find.text('Manchester United vs Brentford'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        // Kaçan ana İY/MS tahmini KIRMIZI ✗ İY/MS olmalı, asla yeşil ✓ almamalı!
+        final missedHtFtFinder = find.text('✗ İY/MS');
+        expect(missedHtFtFinder, findsOneWidget);
+        final missedHtFtText = tester.widget<Text>(missedHtFtFinder);
+        expect(missedHtFtText.style?.color, AppColors.coralRed);
+        expect(missedHtFtText.style?.color, isNot(AppColors.neonGreen));
+
+        // Yanında ayrı nötr bilgi rozeti "İlk 3 adaydaydı" yer almalı (yeşil veya kırmızı değil!)
+        final top3InfoFinder = find.text('İlk 3 adaydaydı');
+        expect(top3InfoFinder, findsOneWidget);
+        final top3InfoText = tester.widget<Text>(top3InfoFinder);
+        expect(top3InfoText.style?.color, isNot(AppColors.neonGreen));
+        expect(top3InfoText.style?.color, isNot(AppColors.coralRed));
+        expect(top3InfoText.style?.color, AppColors.textSecondary);
+
+        // Yanıltıcı yeşil Top-3 rozeti kesinlikle yok!
+        expect(find.text('✓ İY/MS Top-3'), findsNothing);
+        expect(find.textContaining('✓ İY/MS'), findsNothing);
+
+        // Açık KG rozeti: pBttsYes=0.56 >= 0.5 ve hitBtts=false -> "✗ KG Var"
+        final missedBttsFinder = find.text('✗ KG Var');
+        expect(missedBttsFinder, findsOneWidget);
+        expect(
+          tester.widget<Text>(missedBttsFinder).style?.color,
+          AppColors.coralRed,
+        );
+
+        // Senaryo 2: Top-1 tutan İY/MS (hitHtFtTop1: true) ve tutan KG Yok (pBttsYes: 0.42, hitBtts: true)
+        const hitTop1Item = SettledMatchItem(
+          matchKey: 'la_liga|2026-2027|madrid|getafe|2026-11-28',
+          leagueId: 'la_liga',
+          leagueName: 'La Liga',
+          season: '2026-2027',
+          round: 14,
+          kickoffUtc: '2026-11-28T18:00:00+00:00',
+          frozenAt: '2026-11-27T12:00:00+00:00',
+          settledAt: '2026-11-28T20:10:00+00:00',
+          homeTeam: 'Real Madrid',
+          awayTeam: 'Getafe',
+          predictedScore: '2-0',
+          actualScore: '2-0',
+          predictedHtFt: '1/1',
+          actualHtFt: '1/1',
+          predicted1x2: '1',
+          actual1x2: '1',
+          pHome: 0.68,
+          pDraw: 0.20,
+          pAway: 0.12,
+          pOver25: 0.48,
+          pBttsYes: 0.42,
+          hit1x2: true,
+          hitOver25: true,
+          hitBtts: true,
+          hitHtFtTop1: true,
+          hitHtFtTop3: true,
+          topHtFtCodes: <String>['1/1', 'X/1', 'X/X'],
+          hitExactScore: true,
+          rps1x2: 0.0584,
+        );
+
+        final hitRecord = TrackRecordModel(
+          settledCount: 1,
+          htSettledCount: 1,
+          overallMetrics: const TrackRecordMetrics(
+            matchesCount: 1,
+            htMatchesCount: 1,
+            hitHtFtTop1Count: 1,
+            hitHtFtTop1Rate: 1.0,
+            hitHtFtTop3Count: 1,
+            hitHtFtTop3Rate: 1.0,
+          ),
+          recentSettled: const <SettledMatchItem>[hitTop1Item],
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: TrackRecordScreen(trackRecord: hitRecord),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        await tester.ensureVisible(find.text('Real Madrid vs Getafe'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final hitHtFtFinder = find.text('✓ İY/MS');
+        expect(hitHtFtFinder, findsOneWidget);
+        expect(
+          tester.widget<Text>(hitHtFtFinder).style?.color,
+          AppColors.neonGreen,
+        );
+        expect(find.text('İlk 3 adaydaydı'), findsNothing);
+
+        final hitBttsFinder = find.text('✓ KG Yok');
+        expect(hitBttsFinder, findsOneWidget);
+        expect(
+          tester.widget<Text>(hitBttsFinder).style?.color,
+          AppColors.neonGreen,
+        );
       },
     );
   });

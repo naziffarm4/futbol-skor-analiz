@@ -266,8 +266,14 @@ class HtFtAndXgEngineTests(unittest.TestCase):
             self.assertGreaterEqual(res.predicted_home_score, res.predicted_ht_home_score)
             self.assertGreaterEqual(res.predicted_away_score, res.predicted_ht_away_score)
             self.assertIn(res.ht_ft_prediction, VALID_HT_FT_CODES)
+            pred_1x2 = (
+                "2"
+                if res.away_win_prob > max(res.home_win_prob, res.draw_prob)
+                else ("X" if res.draw_prob > res.home_win_prob else "1")
+            )
+            ft_aligned = [h.code for h in res.all_ht_ft if h.code.endswith(f"/{pred_1x2}")]
             self.assertEqual(len(res.top_ht_ft), 3)
-            self.assertEqual(res.top_ht_ft[0].code, res.ht_ft_prediction)
+            self.assertEqual(ft_aligned[0], res.ht_ft_prediction)
             self.assertGreaterEqual(res.top_ht_ft[0].prob, res.top_ht_ft[1].prob)
             self.assertGreaterEqual(res.top_ht_ft[1].prob, res.top_ht_ft[2].prob)
             self.assertTrue(all(bool(item.label) for item in res.top_ht_ft))

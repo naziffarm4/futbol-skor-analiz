@@ -205,8 +205,14 @@ class MarketBlendAndTimeDecayTests(unittest.TestCase):
 
             self.assertEqual(len(res.all_ht_ft), 9)
             self.assertEqual({h.code for h in res.all_ht_ft}, set(ALL_HT_FT_CODES))
+            pred_1x2 = (
+                "2"
+                if res.away_win_prob > max(res.home_win_prob, res.draw_prob)
+                else ("X" if res.draw_prob > res.home_win_prob else "1")
+            )
+            ft_aligned = [h.code for h in res.all_ht_ft if h.code.endswith(f"/{pred_1x2}")]
             self.assertEqual(res.top_ht_ft, res.all_ht_ft[:3])
-            self.assertEqual(res.ht_ft_prediction, res.all_ht_ft[0].code)
+            self.assertEqual(res.ht_ft_prediction, ft_aligned[0])
 
             for idx in range(8):
                 self.assertGreaterEqual(res.all_ht_ft[idx].prob, res.all_ht_ft[idx + 1].prob)

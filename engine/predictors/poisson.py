@@ -328,7 +328,7 @@ def predict_score_distribution(
         key=lambda item: (-item[0], abs(item[1] - lam) + abs(item[2] - mu), item[1] + item[2])
     )
 
-    best_prob, pred_home, pred_away = scored_cells[0]
+    raw_best_prob = scored_cells[0][0]
     top_scores = [
         ScoreProbability.model_construct(score=f"{x}-{y}", prob=round(prob, 4))
         for prob, x, y in scored_cells[: max(1, top_k)]
@@ -396,10 +396,18 @@ def predict_score_distribution(
     else:
         dominant_outcome = max(raw_ph, raw_pd, raw_pa)
         confidence = calculate_confidence_rate(
-            best_prob,
+            raw_best_prob,
             dominant_outcome,
             sample_matches=sample_matches,
         )
+
+    predicted_1x2 = "1"
+    best_1x2_prob = p_home
+    if p_draw > best_1x2_prob:
+        predicted_1x2 = "X"
+        best_1x2_prob = p_draw
+    if p_away > best_1x2_prob:
+        predicted_1x2 = "2"
 
     # İki aşamalı (İlk Yarı + İkinci Yarı) ortak dağılım ve 9 yönlü marjinal tutarlı İY/MS olasılıkları
     raw_sh = (
@@ -481,8 +489,26 @@ def predict_score_distribution(
         )
         for code in ranked_ht_ft
     ]
-    ht_ft_prediction = all_ht_ft[0].code
     top_ht_ft = all_ht_ft[: max(1, top_k)]
+
+    ft_aligned_ht_ft = [item for item in all_ht_ft if item.code.endswith(f"/{predicted_1x2}")]
+    ht_ft_prediction = (
+        ft_aligned_ht_ft[0].code if ft_aligned_ht_ft else f"{predicted_1x2}/{predicted_1x2}"
+    )
+    target_ht_sign = ht_ft_prediction.split("/")[0]
+
+    aligned_ft_cells = [
+        cell
+        for cell in scored_cells
+        if _outcome_sign(cell[1], cell[2]) == predicted_1x2
+        and (target_ht_sign != "1" or cell[1] >= 1)
+        and (target_ht_sign != "2" or cell[2] >= 1)
+    ]
+    if not aligned_ft_cells:
+        aligned_ft_cells = [
+            cell for cell in scored_cells if _outcome_sign(cell[1], cell[2]) == predicted_1x2
+        ]
+    _, pred_home, pred_away = aligned_ft_cells[0] if aligned_ft_cells else scored_cells[0]
 
     # Garantili 0 <= h1 <= pred_home ve 0 <= a1 <= pred_away alt kümesinde en olası İY skoru
     valid_splits: list[tuple[float, int, int]] = []
@@ -500,12 +526,8 @@ def predict_score_distribution(
             item[1] + item[2],
         )
     )
-    max_split_p = valid_splits[0][0]
-    target_ht_sign = ht_ft_prediction.split("/")[0]
     sign_aligned = [
-        item
-        for item in valid_splits
-        if _outcome_sign(item[1], item[2]) == target_ht_sign and item[0] >= 0.55 * max_split_p
+        item for item in valid_splits if _outcome_sign(item[1], item[2]) == target_ht_sign
     ]
     chosen_ht = sign_aligned[0] if sign_aligned else valid_splits[0]
     pred_ht_home, pred_ht_away = chosen_ht[1], chosen_ht[2]

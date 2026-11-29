@@ -178,6 +178,8 @@ class SettledMatchItem {
   final double? pDraw;
   final double? pAway;
   final double? pOver25;
+  final double? pBttsYes;
+  final List<String> topHtFtCodes;
   final bool? hit1x2;
   final bool? hitOver25;
   final bool? hitBtts;
@@ -208,6 +210,8 @@ class SettledMatchItem {
     this.pDraw,
     this.pAway,
     this.pOver25,
+    this.pBttsYes,
+    this.topHtFtCodes = const [],
     this.hit1x2,
     this.hitOver25,
     this.hitBtts,
@@ -221,6 +225,14 @@ class SettledMatchItem {
       kickoffUtc.isEmpty ? null : DateTime.tryParse(kickoffUtc)?.toUtc();
 
   factory SettledMatchItem.fromJson(Map<String, dynamic> json) {
+    final rawTopHtFt = json['top_ht_ft_codes'];
+    final parsedTopHtFt = rawTopHtFt is List
+        ? rawTopHtFt
+            .map((e) => e?.toString().trim() ?? '')
+            .where((s) => s.isNotEmpty)
+            .toList(growable: false)
+        : const <String>[];
+
     return SettledMatchItem(
       matchKey: TrackRecordModel._parseString(json['match_key']),
       leagueId: TrackRecordModel._parseString(json['league_id']),
@@ -249,6 +261,8 @@ class SettledMatchItem {
       pDraw: TrackRecordModel._parseDoubleOrNull(json['p_draw']),
       pAway: TrackRecordModel._parseDoubleOrNull(json['p_away']),
       pOver25: TrackRecordModel._parseDoubleOrNull(json['p_over25']),
+      pBttsYes: TrackRecordModel._parseDoubleOrNull(json['p_btts_yes']),
+      topHtFtCodes: parsedTopHtFt,
       hit1x2: TrackRecordModel._parseBoolOrNull(json['hit_1x2']),
       hitOver25: TrackRecordModel._parseBoolOrNull(json['hit_over25']),
       hitBtts: TrackRecordModel._parseBoolOrNull(json['hit_btts']),

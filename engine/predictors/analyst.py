@@ -577,7 +577,7 @@ def _build_score_justification_paragraph(
             "öncelikleri bir araya geldiğinde tabelada bu skor dengesi belirginlik kazanıyor."
         )
 
-    alt_scores = [sp.score for sp in poisson_result.top_scores[1:3]]
+    alt_scores = [sp.score for sp in poisson_result.top_scores if sp.score != score_str][:2]
     if len(alt_scores) == 2:
         alt_sentence = (
             f"Maç içi kırılmalara bağlı olarak {alt_scores[0]} ve {alt_scores[1]} sonuçları da "
@@ -608,12 +608,25 @@ def _build_score_justification_paragraph(
     over25_pct = poisson_result.over_2_5_prob * 100.0
     btts_pct = poisson_result.btts_yes_prob * 100.0
     if len(ht_ft_seq) >= 2:
-        h1, h2 = ht_ft_seq[0], ht_ft_seq[1]
-        outlook_sentence = (
-            f"İY/MS görünümünde {h1.code} ({h1.label}, %{h1.prob * 100:.1f}) başı çekerken "
-            f"{h2.code} ({h2.label}, %{h2.prob * 100:.1f}) en yakın takipçi konumunda bulunuyor; "
-            f"ayrıca 2.5 Üst ihtimali %{over25_pct:.1f} ve KG Var beklentisi %{btts_pct:.1f} düzeyinde seyrediyor."
+        picked_item = next(
+            (h for h in ht_ft_seq if h.code == poisson_result.ht_ft_prediction), None
         )
+        if picked_item is not None and picked_item.code != ht_ft_seq[0].code:
+            runner_up = ht_ft_seq[0]
+            outlook_sentence = (
+                f"İY/MS görünümünde maç sonucu yönüyle uyumlu {picked_item.code} "
+                f"({picked_item.label}, %{picked_item.prob * 100:.1f}) ana senaryo olarak öne çıkarken "
+                f"{runner_up.code} ({runner_up.label}, %{runner_up.prob * 100:.1f}) en güçlü alternatif "
+                f"konumunda bulunuyor; ayrıca 2.5 Üst ihtimali %{over25_pct:.1f} ve KG Var beklentisi "
+                f"%{btts_pct:.1f} düzeyinde seyrediyor."
+            )
+        else:
+            h1, h2 = ht_ft_seq[0], ht_ft_seq[1]
+            outlook_sentence = (
+                f"İY/MS görünümünde {h1.code} ({h1.label}, %{h1.prob * 100:.1f}) başı çekerken "
+                f"{h2.code} ({h2.label}, %{h2.prob * 100:.1f}) en yakın takipçi konumunda bulunuyor; "
+                f"ayrıca 2.5 Üst ihtimali %{over25_pct:.1f} ve KG Var beklentisi %{btts_pct:.1f} düzeyinde seyrediyor."
+            )
     else:
         outlook_sentence = (
             f"Karşılaşmada 2.5 Üst ihtimali %{over25_pct:.1f} ve KG Var beklentisi %{btts_pct:.1f} "
@@ -721,7 +734,9 @@ def _build_scenario_paragraph(
     if abs(power_gap) >= 6.5 or max(poisson_result.home_win_prob, poisson_result.away_win_prob) >= 0.56:
         # Senaryo 1: Güçlü favori / tek taraflı baskı
         tempo_label = "yüksek tempolu" if total_goals_est >= 2.65 else "orta-yüksek tempolu"
-        if power_gap >= 0 or poisson_result.home_win_prob >= poisson_result.away_win_prob:
+        if poisson_result.home_win_prob > poisson_result.away_win_prob or (
+            poisson_result.home_win_prob == poisson_result.away_win_prob and power_gap >= 0
+        ):
             scenario_body = (
                 f"Oyun senaryosunda saha içi güç üstünlüğünü elinde bulunduran {home_name} ekibinin topa "
                 f"hükmederek oyunu rakip yarı alana yıkması, {away_name} tarafının ise derinde bekleyip "
@@ -787,8 +802,12 @@ def _build_ht_ft_reasoning_text(
     ft_a = poisson_result.predicted_away_score
     ht_ft_code = poisson_result.ht_ft_prediction
     ht_ft_label = HT_FT_LABELS_TR.get(ht_ft_code, ht_ft_code)
+    ht_ft_seq = poisson_result.all_ht_ft or poisson_result.top_ht_ft
+    picked_ht_ft = next((h for h in ht_ft_seq if h.code == ht_ft_code), None)
     top_ht_ft_prob = (
-        poisson_result.top_ht_ft[0].prob * 100.0 if poisson_result.top_ht_ft else 0.0
+        picked_ht_ft.prob * 100.0
+        if picked_ht_ft is not None
+        else (poisson_result.top_ht_ft[0].prob * 100.0 if poisson_result.top_ht_ft else 0.0)
     )
 
     # 1) Puan durumu & form & ev/deplasman gerçek gol dengesi (ESPN + Transfermarkt)
@@ -1018,11 +1037,21 @@ def _build_ht_ft_reasoning_text(
 
     if len(poisson_result.top_ht_ft) >= 3:
         h1, h2, h3 = poisson_result.top_ht_ft[:3]
-        top3_clause = (
-            f"İY/MS olasılık sıralamasında {h1.code} ({h1.label}, %{h1.prob * 100:.1f}) ilk sırada yer alırken, "
-            f"olası bir erken duran top veya kart kırılmasında {h2.code} ({h2.label}, %{h2.prob * 100:.1f}) "
-            f"ve {h3.code} ({h3.label}, %{h3.prob * 100:.1f}) en güçlü alternatif senaryolar olarak öne çıkıyor."
-        )
+        if picked_ht_ft is not None and picked_ht_ft.code != h1.code:
+            alts = [h for h in ht_ft_seq if h.code != picked_ht_ft.code][:2]
+            top3_clause = (
+                f"Ham 9'lu İY/MS dağılımında tekil olarak {alts[0].code} ({alts[0].label}, "
+                f"%{alts[0].prob * 100:.1f}) en büyük hücre payını tutsa da maç sonucu üstünlüğüyle "
+                f"bütünleşen {picked_ht_ft.code} ({picked_ht_ft.label}, %{picked_ht_ft.prob * 100:.1f}) "
+                f"ana İY/MS tercihi olarak öne çıkıyor; {alts[1].code} ({alts[1].label}, "
+                f"%{alts[1].prob * 100:.1f}) ise diğer güçlü alternatif senaryo konumunda bulunuyor."
+            )
+        else:
+            top3_clause = (
+                f"İY/MS olasılık sıralamasında {h1.code} ({h1.label}, %{h1.prob * 100:.1f}) ilk sırada yer alırken, "
+                f"olası bir erken duran top veya kart kırılmasında {h2.code} ({h2.label}, %{h2.prob * 100:.1f}) "
+                f"ve {h3.code} ({h3.label}, %{h3.prob * 100:.1f}) en güçlü alternatif senaryolar olarak öne çıkıyor."
+            )
     elif len(poisson_result.top_ht_ft) == 2:
         h1, h2 = poisson_result.top_ht_ft[:2]
         top3_clause = (

@@ -151,6 +151,22 @@ def _normalize_finished_matches(
     return items
 
 
+def _extract_top_ht_ft_codes(rec: Mapping[str, Any] | None) -> list[str]:
+    if rec is None:
+        return []
+    existing_codes = rec.get("top_ht_ft_codes")
+    if isinstance(existing_codes, Sequence) and not isinstance(existing_codes, (str, bytes)):
+        cleaned = [str(c).strip() for c in existing_codes if str(c).strip()]
+        if cleaned:
+            return cleaned[:3]
+    raw_ht_ft = rec.get("all_ht_ft_json") or rec.get("top_ht_ft_json") or []
+    valid_ht_ft = [
+        item for item in raw_ht_ft if isinstance(item, Mapping) and item.get("code")
+    ]
+    sorted_ht_ft = sorted(valid_ht_ft, key=lambda x: -float(x.get("prob", 0.0)))
+    return [str(x["code"]) for x in sorted_ht_ft[:3]]
+
+
 def _compute_ht_ft_eval(
     hth: int | None,
     hta: int | None,
@@ -166,10 +182,13 @@ def _compute_ht_ft_eval(
             item for item in raw_ht_ft if isinstance(item, Mapping) and item.get("code")
         ]
         sorted_ht_ft = sorted(valid_ht_ft, key=lambda x: -float(x.get("prob", 0.0)))
+        pred_ht_ft_str = str(
+            rec.get("ht_ft_prediction") or rec.get("predicted_ht_ft") or ""
+        ).strip()
         top1_code = (
-            str(sorted_ht_ft[0]["code"])
-            if sorted_ht_ft
-            else str(rec.get("ht_ft_prediction") or rec.get("predicted_ht_ft") or "X/X")
+            pred_ht_ft_str
+            if pred_ht_ft_str
+            else (str(sorted_ht_ft[0]["code"]) if sorted_ht_ft else "X/X")
         )
         top3_codes = (
             [str(x["code"]) for x in sorted_ht_ft[:3]] if sorted_ht_ft else [top1_code]
@@ -291,6 +310,8 @@ def settle_finished_matches(
             exist_rec["hit_ht_ft_top1"] = hit_t1_b
             exist_rec["hit_ht_ft_top3"] = hit_t3_b
             exist_rec["log_loss_ht_ft"] = ll_ht_ft_b
+            if not exist_rec.get("top_ht_ft_codes"):
+                exist_rec["top_ht_ft_codes"] = _extract_top_ht_ft_codes(source_rec)
             ht_backfilled = True
 
     newly_settled: list[dict[str, Any]] = []
@@ -388,6 +409,7 @@ def settle_finished_matches(
             "ht_home_score": hth,
             "ht_away_score": hta,
             "predicted_ht_ft": str(rec.get("ht_ft_prediction", "X/X")),
+            "top_ht_ft_codes": _extract_top_ht_ft_codes(rec),
             "actual_ht_ft": actual_ht_ft,
             "predicted_1x2": predicted_1x2,
             "actual_1x2": actual_1x2,
@@ -549,8 +571,16 @@ def _summarize_vs_market(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _format_recent_settled_item(row: Mapping[str, Any]) -> dict[str, Any]:
+def _format_recent_settled_item(
+    row: Mapping[str, Any],
+    ledger_row: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     lg_id = str(row.get("league_id", ""))
+    raw_btts = row.get("p_btts_yes")
+    if raw_btts is None and ledger_row is not None:
+        raw_btts = ledger_row.get("p_btts_yes")
+    p_btts_yes = float(raw_btts) if raw_btts is not None else 0.0
+    top_ht_ft_codes = _extract_top_ht_ft_codes(row) or _extract_top_ht_ft_codes(ledger_row)
     return {
         "match_key": str(row.get("match_key", "")),
         "league_id": lg_id,
@@ -568,6 +598,7 @@ def _format_recent_settled_item(row: Mapping[str, Any]) -> dict[str, Any]:
         "predicted_ht_ft": str(
             row.get("predicted_ht_ft") or row.get("ht_ft_prediction") or "X/X"
         ),
+        "top_ht_ft_codes": top_ht_ft_codes,
         "actual_ht_ft": str(row["actual_ht_ft"]) if row.get("actual_ht_ft") is not None else None,
         "predicted_1x2": str(row.get("predicted_1x2", "1")),
         "actual_1x2": str(row.get("actual_1x2", "1")),
@@ -575,6 +606,7 @@ def _format_recent_settled_item(row: Mapping[str, Any]) -> dict[str, Any]:
         "p_draw": float(row.get("p_draw", 0.0)),
         "p_away": float(row.get("p_away", 0.0)),
         "p_over25": float(row.get("p_over25", 0.0)),
+        "p_btts_yes": p_btts_yes,
         "hit_1x2": bool(row.get("hit_1x2")),
         "hit_over25": bool(row.get("hit_over25")),
         "hit_btts": bool(row.get("hit_btts")),
@@ -635,6 +667,7 @@ def build_track_record(
             "pending_count": lg_pending_cnt,
         }
 
+    ledger_by_key = {r["match_key"]: r for r in ledger}
     sorted_recent = sorted(
         settled,
         key=lambda r: (str(r.get("kickoff_utc") or ""), str(r.get("settled_at") or "")),
@@ -654,7 +687,10 @@ def build_track_record(
         "overall_metrics": _summarize_slice(settled),
         "vs_market_metrics": _summarize_vs_market(settled),
         "by_league": by_league,
-        "recent_settled": [_format_recent_settled_item(r) for r in sorted_recent],
+        "recent_settled": [
+            _format_recent_settled_item(r, ledger_by_key.get(r["match_key"]))
+            for r in sorted_recent
+        ],
     }
 
 

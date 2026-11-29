@@ -638,6 +638,161 @@ class PredictorEngineTests(unittest.TestCase):
         self.assertGreaterEqual(balanced.over_2_5_prob, 0.48)
         self.assertLessEqual(balanced.over_2_5_prob, 0.53)
 
+    def test_zero_contradiction_point_picks_across_100_plus_scenarios(self) -> None:
+        def sign_of(h: int, a: int) -> str:
+            return "1" if h > a else ("X" if h == a else "2")
+
+        def code_1x2(p_h: float, p_d: float, p_a: float) -> str:
+            best = "1"
+            best_p = p_h
+            if p_d > best_p:
+                best = "X"
+                best_p = p_d
+            if p_a > best_p:
+                best = "2"
+            return best
+
+        # Klasik çelişki örneği: lam=1.35, mu=1.05 -> MS 1 baskın iken ham matriste 1-1 tekil hücre lideri
+        classic = predict_score_distribution(
+            expected_home_goals_override=1.35,
+            expected_away_goals_override=1.05,
+        )
+        self.assertEqual(
+            code_1x2(classic.home_win_prob, classic.draw_prob, classic.away_win_prob),
+            "1",
+        )
+        self.assertGreater(classic.predicted_home_score, classic.predicted_away_score)
+        self.assertIn("1-1", [sp.score for sp in classic.top_scores])
+
+        xg_pairs = [
+            (0.25, 0.25),
+            (0.45, 0.48),
+            (0.85, 0.85),
+            (1.10, 1.08),
+            (1.35, 1.05),
+            (1.05, 1.35),
+            (1.55, 1.15),
+            (1.15, 1.60),
+            (2.40, 0.75),
+            (0.70, 2.35),
+            (2.85, 2.65),
+            (3.40, 1.20),
+        ]
+        share_pairs = [
+            (0.43, 0.43),
+            (0.25, 0.65),
+            (0.65, 0.25),
+        ]
+        market_configs: list[tuple[dict[str, float] | None, float | None, float]] = [
+            (None, None, 1.0),
+            (None, None, 0.75),
+            (None, None, 1.35),
+            ({"p_home": 0.34, "p_draw": 0.35, "p_away": 0.31}, 1.0, 1.0),
+            ({"p_home": 0.48, "p_draw": 0.28, "p_away": 0.24}, 0.6, 1.15),
+            ({"p_home": 0.20, "p_draw": 0.28, "p_away": 0.52}, 0.8, 0.90),
+        ]
+
+        scenarios: list[tuple[float, float, float, float, dict[str, float] | None, float | None, float]] = [
+            (lam, mu, sh, sa, mkt, alpha, temp)
+            for (lam, mu) in xg_pairs
+            for (sh, sa) in share_pairs
+            for (mkt, alpha, temp) in market_configs
+        ]
+        self.assertGreaterEqual(len(scenarios), 100)
+
+        _, sample_matches = _sample_league_dataset()
+        sample_profiles = build_team_ratings(sample_matches, injuries=())
+
+        for lam, mu, sh, sa, mkt, alpha, temp in scenarios:
+            res = predict_score_distribution(
+                expected_home_goals_override=lam,
+                expected_away_goals_override=mu,
+                home_ht_share=sh,
+                away_ht_share=sa,
+                market_probs=mkt,
+                market_blend_alpha=alpha,
+                temperature=temp,
+            )
+            pred_1x2 = code_1x2(res.home_win_prob, res.draw_prob, res.away_win_prob)
+
+            self.assertEqual(
+                sign_of(res.predicted_home_score, res.predicted_away_score),
+                pred_1x2,
+            )
+            self.assertEqual(res.ht_ft_prediction.split("/")[1], pred_1x2)
+            self.assertGreaterEqual(res.predicted_ht_home_score, 0)
+            self.assertGreaterEqual(res.predicted_ht_away_score, 0)
+            self.assertGreaterEqual(res.predicted_home_score, res.predicted_ht_home_score)
+            self.assertGreaterEqual(res.predicted_away_score, res.predicted_ht_away_score)
+            self.assertEqual(
+                sign_of(res.predicted_ht_home_score, res.predicted_ht_away_score),
+                res.ht_ft_prediction.split("/")[0],
+            )
+            self.assertEqual(len(res.all_ht_ft), 9)
+            self.assertEqual(round(sum(item.prob for item in res.all_ht_ft), 4), 1.0)
+            self.assertEqual(res.top_ht_ft, res.all_ht_ft[:3])
+
+        # Geri dönüş / öne geçip yakalanma (2/1 ve 1/X) fizibilite uç durumları (FT >= HT >= 0)
+        comeback_2_1 = predict_score_distribution(
+            expected_home_goals_override=3.20,
+            expected_away_goals_override=2.80,
+            home_ht_share=0.25,
+            away_ht_share=0.65,
+            market_probs={"p_home": 0.50, "p_draw": 0.28, "p_away": 0.22},
+            market_blend_alpha=1.0,
+        )
+        self.assertEqual(comeback_2_1.ht_ft_prediction, "2/1")
+        self.assertLess(comeback_2_1.predicted_ht_home_score, comeback_2_1.predicted_ht_away_score)
+        self.assertGreater(comeback_2_1.predicted_home_score, comeback_2_1.predicted_away_score)
+        self.assertGreaterEqual(
+            comeback_2_1.predicted_home_score, comeback_2_1.predicted_ht_home_score
+        )
+        self.assertGreaterEqual(
+            comeback_2_1.predicted_away_score, comeback_2_1.predicted_ht_away_score
+        )
+
+        lead_then_draw_1_x = predict_score_distribution(
+            expected_home_goals_override=2.40,
+            expected_away_goals_override=1.80,
+            home_ht_share=0.65,
+            away_ht_share=0.25,
+            market_probs={"p_home": 0.25, "p_draw": 0.50, "p_away": 0.25},
+            market_blend_alpha=1.0,
+        )
+        self.assertIn(lead_then_draw_1_x.ht_ft_prediction, ("1/X", "X/X"))
+        self.assertEqual(lead_then_draw_1_x.predicted_home_score, lead_then_draw_1_x.predicted_away_score)
+        self.assertEqual(
+            sign_of(
+                lead_then_draw_1_x.predicted_ht_home_score,
+                lead_then_draw_1_x.predicted_ht_away_score,
+            ),
+            lead_then_draw_1_x.ht_ft_prediction.split("/")[0],
+        )
+
+        # Analiz metni (analyst.py) 1-1 ham lider iken 1-0 seçildiğinde kendi kendisiyle çelişmemeli
+        divergent_texts = generate_match_analysis_texts(
+            home_name="Galatasaray",
+            away_name="Fenerbahçe",
+            home_profile=sample_profiles[1],
+            away_profile=sample_profiles[2],
+            poisson_result=classic,
+            round_number=10,
+        )
+        chosen_score_str = f"{classic.predicted_home_score}-{classic.predicted_away_score}"
+        first_overview_sentence = re.split(r"(?<!\d)\.\s+", divergent_texts.match_overview_text)[0]
+        self.assertIn(chosen_score_str, first_overview_sentence)
+        self.assertNotIn(
+            f"Maç içi kırılmalara bağlı olarak {chosen_score_str}",
+            divergent_texts.match_overview_text,
+        )
+        picked_ht_ft_obj = next(
+            h for h in classic.all_ht_ft if h.code == classic.ht_ft_prediction
+        )
+        self.assertIn(
+            f"(İY/MS: {classic.ht_ft_prediction} - {picked_ht_ft_obj.label} — %{picked_ht_ft_obj.prob * 100:.1f})",
+            divergent_texts.ht_ft_reasoning_text,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

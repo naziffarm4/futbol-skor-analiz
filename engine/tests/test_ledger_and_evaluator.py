@@ -572,6 +572,118 @@ class LedgerAndEvaluatorTests(unittest.TestCase):
         self.assertEqual(tr["recent_settled"][0]["round"], 20)
         self.assertEqual(tr["recent_settled"][-1]["round"], 6)
 
+    def test_recent_settled_enrichment_backfill_and_aligned_ht_ft_eval(self) -> None:
+        ledger_path = self.tmp_dir / "ledger_enrich.jsonl"
+        settled_path = self.tmp_dir / "settled_enrich.jsonl"
+        t_freeze = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
+        t_settle = datetime(2026, 12, 8, 9, 0, tzinfo=UTC)
+
+        # Ham 9'lu dağılımda X/X (%24) 1. sırada iken FT-uyumlu ht_ft_prediction = X/1 (%22)
+        custom_ht_ft = _make_all_ht_ft(
+            {
+                "1/1": 0.19,
+                "X/1": 0.22,
+                "2/1": 0.05,
+                "1/X": 0.04,
+                "X/X": 0.24,
+                "2/X": 0.04,
+                "1/2": 0.02,
+                "X/2": 0.09,
+                "2/2": 0.11,
+            }
+        )
+        m_aligned_win = _make_bulletin_match(
+            match_id=201,
+            league_id="super_lig",
+            home_name="Galatasaray",
+            away_name="Beşiktaş",
+            match_date="2026-12-05T17:00:00+00:00",
+            pred_home=1,
+            pred_away=0,
+            p_home=0.46,
+            p_draw=0.32,
+            p_away=0.22,
+            p_over25=0.48,
+            p_btts_yes=0.61,
+            ht_ft_prediction="X/1",
+            all_ht_ft=custom_ht_ft,
+        )
+        m_top3_only = _make_bulletin_match(
+            match_id=202,
+            league_id="premier_league",
+            home_name="Arsenal",
+            away_name="Liverpool",
+            match_date="2026-12-06T16:30:00+00:00",
+            pred_home=1,
+            pred_away=0,
+            p_home=0.46,
+            p_draw=0.32,
+            p_away=0.22,
+            p_over25=0.52,
+            p_btts_yes=0.44,
+            ht_ft_prediction="X/1",
+            all_ht_ft=custom_ht_ft,
+        )
+        bulletin = _wrap_bulletin(
+            {"super_lig": [m_aligned_win], "premier_league": [m_top3_only]},
+            season="2025-2026",
+        )
+        ledger_records = freeze_bulletin_predictions(bulletin, ledger_path, now_utc=t_freeze)
+
+        finished_inputs = [
+            {
+                "league_id": "super_lig",
+                "season": "2025-2026",
+                "home_team": "Galatasaray",
+                "away_team": "Beşiktaş",
+                "match_date": "2026-12-05T17:00:00Z",
+                "status": "FINISHED",
+                "home_score": 1,
+                "away_score": 0,
+                "ht_home_score": 0,
+                "ht_away_score": 0,  # Gerçek İY/MS: X/1 -> ht_ft_prediction == X/1 olduğu için Top-1 True!
+            },
+            {
+                "league_id": "premier_league",
+                "season": "2025-2026",
+                "home_team": "Arsenal",
+                "away_team": "Liverpool",
+                "match_date": "2026-12-06T16:30:00Z",
+                "status": "FINISHED",
+                "home_score": 0,
+                "away_score": 0,
+                "ht_home_score": 0,
+                "ht_away_score": 0,  # Gerçek İY/MS: X/X -> Top-1 False (X/1 idi), Top-3 True (X/X 1. sırada)!
+            },
+        ]
+        settled = settle_finished_matches(
+            ledger_records, finished_inputs, settled_path, now_utc=t_settle
+        )
+        by_lg = {r["league_id"]: r for r in settled}
+        self.assertIs(by_lg["super_lig"]["hit_ht_ft_top1"], True)
+        self.assertIs(by_lg["super_lig"]["hit_ht_ft_top3"], True)
+        self.assertEqual(by_lg["super_lig"]["top_ht_ft_codes"], ["X/X", "X/1", "1/1"])
+        self.assertAlmostEqual(by_lg["super_lig"]["p_btts_yes"], 0.61)
+
+        self.assertIs(by_lg["premier_league"]["hit_ht_ft_top1"], False)
+        self.assertIs(by_lg["premier_league"]["hit_ht_ft_top3"], True)
+
+        # Yeni sonuçlanan satırlarda ve eski (p_btts_yes / top_ht_ft_codes olmayan) settled satırlarında geri doldurma
+        legacy_settled_pl = dict(by_lg["premier_league"])
+        legacy_settled_pl.pop("p_btts_yes", None)
+        legacy_settled_pl.pop("top_ht_ft_codes", None)
+
+        tr = build_track_record(
+            ledger_records,
+            [by_lg["super_lig"], legacy_settled_pl],
+            now_utc=t_settle,
+        )
+        recent_by_lg = {r["league_id"]: r for r in tr["recent_settled"]}
+        self.assertAlmostEqual(recent_by_lg["super_lig"]["p_btts_yes"], 0.61)
+        self.assertEqual(recent_by_lg["super_lig"]["top_ht_ft_codes"], ["X/X", "X/1", "1/1"])
+        self.assertAlmostEqual(recent_by_lg["premier_league"]["p_btts_yes"], 0.44)
+        self.assertEqual(recent_by_lg["premier_league"]["top_ht_ft_codes"], ["X/X", "X/1", "1/1"])
+
     def test_zero_settled_initial_state_no_division_error(self) -> None:
         ledger_path = self.tmp_dir / "ledger_init.jsonl"
         t0 = datetime(2026, 12, 1, 7, 0, tzinfo=UTC)

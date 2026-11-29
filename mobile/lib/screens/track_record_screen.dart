@@ -629,7 +629,7 @@ class TrackRecordScreen extends StatelessWidget {
         ? _fmtPct(m.hitHtFtTop3Rate)
         : 'İY Bekleniyor';
     final htTop3Sub = hasHt
-        ? '${m.hitHtFtTop3Count}/${m.htMatchesCount} • Log-Loss ${_fmtDec(m.logLossHtFt, 2)}'
+        ? '${m.hitHtFtTop3Count}/${m.htMatchesCount} ilk 3 aday içinde'
         : 'İlk yarı skoru bekleniyor';
 
     return Container(
@@ -1260,6 +1260,9 @@ class _SettledMatchTile extends StatelessWidget {
     final over25PickLabel = item.pOver25 != null
         ? (item.pOver25! >= 0.5 ? '2.5 Üst' : '2.5 Alt')
         : '2.5 Üst/Alt';
+    final bttsPickLabel = item.pBttsYes != null
+        ? (item.pBttsYes! >= 0.5 ? 'KG Var' : 'KG Yok')
+        : 'KG';
 
     return Container(
       padding: const EdgeInsets.all(12),
@@ -1396,14 +1399,37 @@ class _SettledMatchTile extends StatelessWidget {
                   label: '${item.hitOver25! ? '✓' : '✗'} $over25PickLabel',
                   hit: item.hitOver25!,
                 ),
+              if (item.hitBtts != null)
+                _HitChip(
+                  label: '${item.hitBtts! ? '✓' : '✗'} $bttsPickLabel',
+                  hit: item.hitBtts!,
+                ),
               if (item.hitHtFtTop1 != null)
                 _HitChip(
-                  label: item.hitHtFtTop1!
-                      ? '✓ İY/MS Top-1'
-                      : (item.hitHtFtTop3 == true
-                          ? '✓ İY/MS Top-3'
-                          : '✗ İY/MS'),
-                  hit: item.hitHtFtTop1! || item.hitHtFtTop3 == true,
+                  label: item.hitHtFtTop1! ? '✓ İY/MS' : '✗ İY/MS',
+                  hit: item.hitHtFtTop1!,
+                ),
+              if (item.hitHtFtTop1 == false && item.hitHtFtTop3 == true)
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.textSecondary.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                      color: AppColors.textSecondary.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: const Text(
+                    'İlk 3 adaydaydı',
+                    style: TextStyle(
+                      color: AppColors.textSecondary,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                 ),
               if (item.hitExactScore == true)
                 const _HitChip(label: '✓ Tam Skor', hit: true),
