@@ -84,7 +84,11 @@ class MatchDetailScreen extends StatelessWidget {
               ),
             ],
             const SizedBox(height: 16),
-            ScoreProbabilityBar(topScores: match.prediction.topScores),
+            ScoreProbabilityBar(
+              topScores: match.prediction.topScores,
+              selectedScore:
+                  '${match.prediction.predictedHomeScore}-${match.prediction.predictedAwayScore}',
+            ),
             if (match.prediction.topHtFt.isNotEmpty ||
                 match.prediction.allHtFt.isNotEmpty) ...[
               const SizedBox(height: 16),

@@ -684,6 +684,55 @@ class LedgerAndEvaluatorTests(unittest.TestCase):
         self.assertAlmostEqual(recent_by_lg["premier_league"]["p_btts_yes"], 0.44)
         self.assertEqual(recent_by_lg["premier_league"]["top_ht_ft_codes"], ["X/X", "X/1", "1/1"])
 
+    def test_recent_settled_missing_p_btts_yes_returns_none(self) -> None:
+        ledger_path = self.tmp_dir / "ledger_missing_btts.jsonl"
+        settled_path = self.tmp_dir / "settled_missing_btts.jsonl"
+        t_freeze = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
+        t_settle = datetime(2026, 12, 7, 6, 0, tzinfo=UTC)
+
+        m1 = _make_bulletin_match(
+            match_id=301,
+            league_id="super_lig",
+            home_name="Galatasaray",
+            away_name="Beşiktaş",
+            match_date="2026-12-05T17:00:00+00:00",
+        )
+        ledger_records = freeze_bulletin_predictions(
+            _wrap_bulletin({"super_lig": [m1]}, season="2025-2026"),
+            ledger_path,
+            now_utc=t_freeze,
+        )
+        settled = settle_finished_matches(
+            ledger_records,
+            [
+                {
+                    "league_id": "super_lig",
+                    "season": "2025-2026",
+                    "home_team": "Galatasaray",
+                    "away_team": "Beşiktaş",
+                    "match_date": "2026-12-05T17:00:00Z",
+                    "status": "FINISHED",
+                    "home_score": 1,
+                    "away_score": 0,
+                    "ht_home_score": 0,
+                    "ht_away_score": 0,
+                }
+            ],
+            settled_path,
+            now_utc=t_settle,
+        )
+        legacy_ledger = dict(ledger_records[0])
+        legacy_ledger.pop("p_btts_yes", None)
+        legacy_settled = dict(settled[0])
+        legacy_settled.pop("p_btts_yes", None)
+
+        tr_both_missing = build_track_record([legacy_ledger], [legacy_settled], now_utc=t_settle)
+        self.assertIsNone(tr_both_missing["recent_settled"][0]["p_btts_yes"])
+        self.assertNotEqual(tr_both_missing["recent_settled"][0]["p_btts_yes"], 0.0)
+
+        tr_no_ledger = build_track_record([], [legacy_settled], now_utc=t_settle)
+        self.assertIsNone(tr_no_ledger["recent_settled"][0]["p_btts_yes"])
+
     def test_zero_settled_initial_state_no_division_error(self) -> None:
         ledger_path = self.tmp_dir / "ledger_init.jsonl"
         t0 = datetime(2026, 12, 1, 7, 0, tzinfo=UTC)

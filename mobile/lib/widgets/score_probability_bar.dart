@@ -6,11 +6,16 @@ import '../models/prediction_model.dart';
 
 class ScoreProbabilityBar extends StatelessWidget {
   final List<ScoreOption> topScores;
+  final String? selectedScore;
 
   const ScoreProbabilityBar({
     super.key,
     required this.topScores,
+    this.selectedScore,
   });
+
+  static String _normalizeScore(String raw) =>
+      raw.replaceAll(RegExp(r'\s+'), '');
 
   Color _barColorForIndex(int index) {
     switch (index) {
@@ -32,6 +37,12 @@ class ScoreProbabilityBar extends StatelessWidget {
             .map((e) => e.percentage)
             .reduce((a, b) => a > b ? a : b)
             .clamp(10.0, 100.0);
+
+    final normalizedSelected =
+        selectedScore != null ? _normalizeScore(selectedScore!) : '';
+    final showDivergenceNote = topScores.isNotEmpty &&
+        normalizedSelected.isNotEmpty &&
+        _normalizeScore(topScores.first.score) != normalizedSelected;
 
     return Card(
       child: Padding(
@@ -59,6 +70,20 @@ class ScoreProbabilityBar extends StatelessWidget {
                 ),
               ],
             ),
+            if (showDivergenceNote) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Ham 2B matris sırası • Ana skor ($normalizedSelected) 1X2 yönüyle uyumludur',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                  height: 1.3,
+                ),
+              ),
+            ],
             const SizedBox(height: 14),
             for (var i = 0; i < items.length; i++) ...[
               if (i > 0) const SizedBox(height: 12),
@@ -846,6 +871,9 @@ class HtFtProbabilityBar extends StatelessWidget {
     final effectiveHighlight = highlightedCode.trim().isNotEmpty
         ? HtFtOption.normalizeCode(highlightedCode)
         : (items.isNotEmpty ? HtFtOption.normalizeCode(items.first.code) : '');
+    final showDivergenceNote = topHtFt.isNotEmpty &&
+        effectiveHighlight.isNotEmpty &&
+        HtFtOption.normalizeCode(topHtFt.first.code) != effectiveHighlight;
 
     return Card(
       child: Padding(
@@ -874,6 +902,20 @@ class HtFtProbabilityBar extends StatelessWidget {
                 InfoBadgeButton(code: 'IYMS', iconSize: 14),
               ],
             ),
+            if (showDivergenceNote) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Ham olasılık sırası • Ana İY/MS ($effectiveHighlight) 1X2 yönüyle uyumludur',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w500,
+                  height: 1.3,
+                ),
+              ),
+            ],
             const SizedBox(height: 14),
             for (var i = 0; i < items.length; i++) ...[
               if (i > 0) const SizedBox(height: 12),

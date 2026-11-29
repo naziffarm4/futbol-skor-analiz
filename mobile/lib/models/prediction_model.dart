@@ -631,6 +631,8 @@ class PredictionModel {
 
   HtFtOption htFtProbFor(String code) => htFtOptionFor(code);
 
+  HtFtOption get selectedHtFt => htFtOptionFor(htFtPrediction);
+
   String get formattedScore => '$predictedHomeScore - $predictedAwayScore';
 
   String get htScoreDisplay =>
@@ -655,7 +657,7 @@ class PredictionModel {
   String get pBttsNoText => formatPercent1(pBttsNo);
 
   String get bestHtFtBadge =>
-      'İY/MS ${bestHtFt.code} ${bestHtFt.roundedPercentText}';
+      'İY/MS ${selectedHtFt.code} ${selectedHtFt.roundedPercentText}';
 
   String get compactProbSummary =>
       '$bestHtFtBadge • 1:$pHomeShort X:$pDrawShort 2:$pAwayShort';

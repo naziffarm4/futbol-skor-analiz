@@ -579,7 +579,7 @@ def _format_recent_settled_item(
     raw_btts = row.get("p_btts_yes")
     if raw_btts is None and ledger_row is not None:
         raw_btts = ledger_row.get("p_btts_yes")
-    p_btts_yes = float(raw_btts) if raw_btts is not None else 0.0
+    p_btts_yes: float | None = float(raw_btts) if raw_btts is not None else None
     top_ht_ft_codes = _extract_top_ht_ft_codes(row) or _extract_top_ht_ft_codes(ledger_row)
     return {
         "match_key": str(row.get("match_key", "")),

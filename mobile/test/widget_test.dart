@@ -3813,5 +3813,208 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'Test 35: GÖREV-20-REPAIR 360x800 Celta Vigo vs Villarreal ayrışma senaryosunda MatchCard ve MatchDetailScreen sıfır İY/MS çelişkisi ve şeffaf matris notlarıyla çizilir',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        final divergentMatch = MatchModel.fromJson(const <String, dynamic>{
+          'id': 2035,
+          'league_id': 'la_liga',
+          'round': 14,
+          'match_date': '2026-11-29T20:00:00Z',
+          'status': 'SCHEDULED',
+          'home_team': <String, dynamic>{
+            'id': 351,
+            'name': 'Celta Vigo',
+            'short_name': 'CEL',
+          },
+          'away_team': <String, dynamic>{
+            'id': 352,
+            'name': 'Villarreal',
+            'short_name': 'VIL',
+          },
+          'prediction': <String, dynamic>{
+            'id': 2035,
+            'match_id': 2035,
+            'predicted_ht_home_score': 0,
+            'predicted_ht_away_score': 1,
+            'predicted_home_score': 0,
+            'predicted_away_score': 1,
+            'ht_ft_prediction': '2/2',
+            'p_home': 0.329,
+            'p_draw': 0.324,
+            'p_away': 0.347,
+            'p_over25': 0.44,
+            'p_under25': 0.56,
+            'p_btts_yes': 0.49,
+            'p_btts_no': 0.51,
+            'confidence_rate': 0.38,
+            'top_scores_json': <Map<String, dynamic>>[
+              <String, dynamic>{'score': '1-1', 'prob': 0.124},
+              <String, dynamic>{'score': '0-1', 'prob': 0.108},
+              <String, dynamic>{'score': '1-0', 'prob': 0.102},
+            ],
+            'top_ht_ft_json': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'code': 'X/X',
+                'label': 'Beraberlik / Beraberlik',
+                'prob': 0.226,
+              },
+              <String, dynamic>{
+                'code': '2/2',
+                'label': 'Deplasman / Deplasman',
+                'prob': 0.182,
+              },
+              <String, dynamic>{
+                'code': '1/1',
+                'label': 'Ev / Ev',
+                'prob': 0.175,
+              },
+            ],
+            'all_ht_ft_json': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'code': 'X/X',
+                'label': 'Beraberlik / Beraberlik',
+                'prob': 0.226,
+              },
+              <String, dynamic>{
+                'code': '2/2',
+                'label': 'Deplasman / Deplasman',
+                'prob': 0.182,
+              },
+              <String, dynamic>{
+                'code': '1/1',
+                'label': 'Ev / Ev',
+                'prob': 0.175,
+              },
+              <String, dynamic>{
+                'code': 'X/2',
+                'label': 'Beraberlik / Deplasman',
+                'prob': 0.125,
+              },
+              <String, dynamic>{
+                'code': 'X/1',
+                'label': 'Beraberlik / Ev',
+                'prob': 0.118,
+              },
+              <String, dynamic>{
+                'code': '1/X',
+                'label': 'Ev / Beraberlik',
+                'prob': 0.052,
+              },
+              <String, dynamic>{
+                'code': '2/X',
+                'label': 'Deplasman / Beraberlik',
+                'prob': 0.046,
+              },
+              <String, dynamic>{
+                'code': '1/2',
+                'label': 'Ev / Deplasman',
+                'prob': 0.040,
+              },
+              <String, dynamic>{
+                'code': '2/1',
+                'label': 'Deplasman / Ev',
+                'prob': 0.036,
+              },
+            ],
+          },
+          'team_analysis': <String, dynamic>{
+            'id': 2035,
+            'match_id': 2035,
+            'match_overview_text':
+                'Deplasman ekibinin geçiş verimliliği MS 2 ve 0-1 yönünü öne çıkarıyor.',
+            'ht_ft_reasoning_text':
+                'İlk yarıdan itibaren kontrollü deplasman üstünlüğü 2/2 senaryosunu destekliyor.',
+            'home_analysis_text': 'Celta Vigo set hücumunda zorlanıyor.',
+            'away_analysis_text': 'Villarreal savunma arkası koşularla etkili.',
+            'home_offense_rating': 64.0,
+            'home_defense_rating': 63.0,
+            'away_offense_rating': 69.0,
+            'away_defense_rating': 67.0,
+          },
+          'home_injuries': <dynamic>[],
+          'away_injuries': <dynamic>[],
+        });
+        final league = LeagueModel.fromJson(const <String, dynamic>{
+          'id': 'la_liga',
+          'name': 'La Liga',
+          'country': 'Spain',
+        });
+
+        // Ham bestHtFt sözleşmesi korunurken seçili İY/MS rozeti tutarlı olmalı
+        expect(divergentMatch.prediction.bestHtFt.code, 'X/X');
+        expect(divergentMatch.prediction.selectedHtFt.code, '2/2');
+        expect(divergentMatch.prediction.bestHtFtBadge, 'İY/MS 2/2 %18');
+        expect(
+          divergentMatch.prediction.compactProbSummary,
+          'İY/MS 2/2 %18 • 1:%33 X:%32 2:%35',
+        );
+
+        // 1. MatchCard: aynı satırda zıt X/X rozeti basılmaz, 2/2 tutarlılığı korunur
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: MatchCard(match: divergentMatch, onTap: () {}),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(find.text('İY 0-1 • İY/MS: 2/2'), findsOneWidget);
+        expect(find.text('İY/MS 2/2 %18'), findsOneWidget);
+        expect(find.textContaining('İY/MS X/X'), findsNothing);
+
+        // 2. MatchDetailScreen: AnalysisSection 2/2 (%18.2) gösterir, X/X (%22.6) içermez ve şeffaf notlar taşmasız görünür
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: MatchDetailScreen(match: divergentMatch, league: league),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(
+          find.text('Ham 2B matris sırası • Ana skor (0-1) 1X2 yönüyle uyumludur'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Ham olasılık sırası • Ana İY/MS (2/2) 1X2 yönüyle uyumludur'),
+          findsOneWidget,
+        );
+
+        final detailScroll = find.byKey(const ValueKey('match_detail_scroll'));
+        await tester.drag(detailScroll, const Offset(0, -700));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(
+          find.descendant(
+            of: find.byType(AnalysisSection),
+            matching: find.text('2/2 (%18.2)'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(AnalysisSection),
+            matching: find.text('X/X (%22.6)'),
+          ),
+          findsNothing,
+        );
+      },
+    );
   });
 }

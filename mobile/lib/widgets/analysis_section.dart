@@ -91,19 +91,25 @@ class AnalysisSection extends StatelessWidget {
         ),
     ];
 
-    final htFtBadges = <_BadgeSpec>[
-      if (prediction != null)
+    final htFtBadges = <_BadgeSpec>[];
+    if (prediction != null) {
+      htFtBadges.add(
         _BadgeSpec(
           label: '${prediction!.htScoreDisplay} • ${prediction!.ftScoreDisplay}',
           color: AppColors.neonGreen,
         ),
-      if (prediction != null && prediction!.topHtFt.isNotEmpty)
-        _BadgeSpec(
-          label:
-              '${prediction!.topHtFt.first.code} (${prediction!.topHtFt.first.percentText})',
-          color: AppColors.neonBlue,
-        ),
-    ];
+      );
+      if (prediction!.htFtPrediction.trim().isNotEmpty ||
+          prediction!.topHtFt.isNotEmpty) {
+        final selected = prediction!.selectedHtFt;
+        htFtBadges.add(
+          _BadgeSpec(
+            label: '${selected.code} (${selected.percentText})',
+            color: AppColors.neonBlue,
+          ),
+        );
+      }
+    }
 
     final hasHtFtReasoning = analysis.htFtReasoningText.trim().isNotEmpty;
 
