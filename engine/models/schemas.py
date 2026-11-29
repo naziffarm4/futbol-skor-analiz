@@ -231,6 +231,7 @@ class Prediction(DBModel):
         "market_blended",
         "market_blend_weight",
         "market_comparison",
+        "shadow_no_injury",
     )
 
     id: int | None = None
@@ -254,6 +255,7 @@ class Prediction(DBModel):
     market_blended: bool = False
     market_blend_weight: float = Field(default=0.0, ge=0.0, le=1.0)
     market_comparison: MarketComparison | None = None
+    shadow_no_injury: dict[str, float] | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
 

@@ -782,6 +782,7 @@ class RunnerAndServiceTests(unittest.TestCase):
             "total_matches",
             "total_injuries",
             "total_played_matches",
+            "experimental_markets",
             "leagues_meta",
             "calibration",
             "track_record",
@@ -789,6 +790,7 @@ class RunnerAndServiceTests(unittest.TestCase):
             "leagues",
         }
         self.assertEqual(set(exported.keys()), expected_keys)
+        self.assertEqual(exported["experimental_markets"], ["ou25", "btts"])
 
         with patch.dict(os.environ, {"SYNC_API_KEY": "test-sync-secret"}):
             with TestClient(service_app.app) as client:

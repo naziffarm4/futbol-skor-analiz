@@ -11,6 +11,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+CURRENT_MODEL_VERSION: str = "dc_mle_v4_pure"
 load_dotenv(PROJECT_ROOT / ".env")
 
 

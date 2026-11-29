@@ -30,6 +30,8 @@ from engine.ledger import (
     canonical_team_slug,
     load_ledger_records,
     parse_utc_datetime,
+    rechain_records_preserving_legacy,
+    seal_new_ledger_records,
 )
 from engine.models.schemas import Match, MatchStatus
 
@@ -37,6 +39,8 @@ _LEAGUE_NAMES: dict[str, str] = {lid.value: meta.name for lid, meta in LEAGUES.i
 _CANONICAL_LEAGUE_ORDER: tuple[str, ...] = tuple(lid.value for lid in LEAGUES)
 _MAX_FALLBACK_DATE_SHIFT_DAYS = 4
 _RECENT_SETTLED_LIMIT = 15
+_MIN_SIGNIFICANT_SAMPLES = 30
+_FIXED_BINARY_BASELINE_PROB = 0.50
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,7 +285,8 @@ def settle_finished_matches(
         return fx
 
     ht_backfilled = False
-    for exist_rec in existing_settled:
+    first_backfilled_idx: int | None = None
+    for idx_exist, exist_rec in enumerate(existing_settled):
         if exist_rec.get("actual_ht_ft") is not None:
             continue
         em_key = str(exist_rec.get("match_key", "")).strip()
@@ -313,6 +318,8 @@ def settle_finished_matches(
             if not exist_rec.get("top_ht_ft_codes"):
                 exist_rec["top_ht_ft_codes"] = _extract_top_ht_ft_codes(source_rec)
             ht_backfilled = True
+            if first_backfilled_idx is None:
+                first_backfilled_idx = idx_exist
 
     newly_settled: list[dict[str, Any]] = []
 
@@ -354,6 +361,7 @@ def settle_finished_matches(
         actual_btts = hs > 0 and as_ > 0
         predicted_btts = p_btts_yes >= 0.5
         hit_btts = predicted_btts == actual_btts
+        brier_btts = round(binary_brier_score(p_btts_yes, actual_btts), 6)
 
         predicted_score = str(
             rec.get("predicted_score")
@@ -386,6 +394,29 @@ def settle_finished_matches(
             market_brier_1x2 = round(multiclass_brier_score(mp_h, mp_d, mp_a, hs, as_), 6)
             market_log_loss_1x2 = round(multiclass_log_loss(mp_h, mp_d, mp_a, hs, as_), 6)
             market_hit_1x2 = bool(is_1x2_hit(mp_h, mp_d, mp_a, hs, as_))
+
+        raw_shadow = rec.get("shadow_no_injury")
+        shadow_no_injury: dict[str, float] | None = None
+        shadow_rps: float | None = None
+        shadow_log_loss: float | None = None
+        shadow_brier_1x2: float | None = None
+        if (
+            isinstance(raw_shadow, Mapping)
+            and raw_shadow.get("prob_home_win") is not None
+            and raw_shadow.get("prob_draw") is not None
+            and raw_shadow.get("prob_away_win") is not None
+        ):
+            sp_h = float(raw_shadow["prob_home_win"])
+            sp_d = float(raw_shadow["prob_draw"])
+            sp_a = float(raw_shadow["prob_away_win"])
+            shadow_no_injury = {
+                str(k): float(v)
+                for k, v in raw_shadow.items()
+                if v is not None and not isinstance(v, bool)
+            }
+            shadow_rps = round(ranked_probability_score(sp_h, sp_d, sp_a, hs, as_), 6)
+            shadow_log_loss = round(multiclass_log_loss(sp_h, sp_d, sp_a, hs, as_), 6)
+            shadow_brier_1x2 = round(multiclass_brier_score(sp_h, sp_d, sp_a, hs, as_), 6)
 
         lg_id_str = str(rec.get("league_id", matched.league_id))
         settled_entry: dict[str, Any] = {
@@ -429,6 +460,7 @@ def settle_finished_matches(
             "actual_btts": actual_btts,
             "predicted_btts": predicted_btts,
             "hit_btts": hit_btts,
+            "brier_btts": brier_btts,
             "hit_exact_score": hit_exact_score,
             "hit_ht_ft_top1": hit_ht_ft_top1,
             "hit_ht_ft_top3": hit_ht_ft_top3,
@@ -437,22 +469,35 @@ def settle_finished_matches(
             "market_brier_1x2": market_brier_1x2,
             "market_log_loss_1x2": market_log_loss_1x2,
             "market_hit_1x2": market_hit_1x2,
+            "shadow_no_injury": shadow_no_injury,
+            "shadow_rps": shadow_rps,
+            "shadow_log_loss": shadow_log_loss,
+            "shadow_brier_1x2": shadow_brier_1x2,
         }
         settled_pairs.add((m_key, m_ver))
         newly_settled.append(settled_entry)
 
     target.parent.mkdir(parents=True, exist_ok=True)
-    all_settled = existing_settled + newly_settled
     if ht_backfilled:
+        existing_settled = rechain_records_preserving_legacy(
+            existing_settled,
+            start_index=first_backfilled_idx or 0,
+        )
+        newly_settled = seal_new_ledger_records(existing_settled, newly_settled)
+        all_settled = existing_settled + newly_settled
         _write_jsonl_atomic(target, all_settled)
     elif newly_settled:
+        newly_settled = seal_new_ledger_records(existing_settled, newly_settled)
+        all_settled = existing_settled + newly_settled
         with target.open("a", encoding="utf-8") as handle:
             for item in newly_settled:
                 handle.write(json.dumps(item, ensure_ascii=False) + "\n")
             handle.flush()
             os.fsync(handle.fileno())
-    elif not target.exists():
-        target.touch()
+    else:
+        all_settled = existing_settled
+        if not target.exists():
+            target.touch()
 
     return all_settled
 
@@ -571,6 +616,144 @@ def _summarize_vs_market(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _summarize_shadow_ab(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    paired = [
+        r
+        for r in rows
+        if r.get("shadow_rps") is not None
+        and r.get("shadow_log_loss") is not None
+        and r.get("rps_1x2") is not None
+        and r.get("log_loss_1x2") is not None
+    ]
+    n = len(paired)
+    significant = n >= _MIN_SIGNIFICANT_SAMPLES
+    if n == 0:
+        return {
+            "sample_count": 0,
+            "production_rps": None,
+            "shadow_no_injury_rps": None,
+            "delta_rps": None,
+            "production_log_loss": None,
+            "shadow_no_injury_log_loss": None,
+            "delta_log_loss": None,
+            "statistically_significant": False,
+            "note": (
+                "Gölge (sakatlıksız) A/B karşılaştırması için henüz örneklem bulunmuyor "
+                f"(n=0 < {_MIN_SIGNIFICANT_SAMPLES}; istatistiksel anlamlılık sağlanmadı)."
+            ),
+        }
+
+    prod_rps = round(sum(float(r["rps_1x2"]) for r in paired) / n, 4)
+    shad_rps = round(sum(float(r["shadow_rps"]) for r in paired) / n, 4)
+    prod_ll = round(sum(float(r["log_loss_1x2"]) for r in paired) / n, 4)
+    shad_ll = round(sum(float(r["shadow_log_loss"]) for r in paired) / n, 4)
+    note = (
+        f"Örneklem büyüklüğü yeterli (n={n} >= {_MIN_SIGNIFICANT_SAMPLES}). "
+        "Negatif delta değerleri sakatlık duyarlı üretim modelinin sakatlıksız gölge modele "
+        "göre daha düşük (daha iyi) hata ürettiğini gösterir."
+        if significant
+        else (
+            f"Örneklem sayısı henüz yetersiz (n={n} < {_MIN_SIGNIFICANT_SAMPLES}); "
+            "istatistiksel anlamlılık sağlanmadı. Negatif delta değerleri sakatlık duyarlı "
+            "üretim modelinin sakatlıksız gölge modele göre daha düşük (daha iyi) hata "
+            "ürettiğini gösterir."
+        )
+    )
+    return {
+        "sample_count": n,
+        "production_rps": prod_rps,
+        "shadow_no_injury_rps": shad_rps,
+        "delta_rps": round(prod_rps - shad_rps, 4),
+        "production_log_loss": prod_ll,
+        "shadow_no_injury_log_loss": shad_ll,
+        "delta_log_loss": round(prod_ll - shad_ll, 4),
+        "statistically_significant": significant,
+        "note": note,
+    }
+
+
+def _summarize_single_binary_market_vs_baseline(
+    pairs: Sequence[tuple[float, bool]],
+) -> dict[str, Any]:
+    n = len(pairs)
+    significant = n >= _MIN_SIGNIFICANT_SAMPLES
+    if n == 0:
+        return {
+            "model_brier": None,
+            "baseline_brier": None,
+            "brier_diff": None,
+            "baseline_prob": _FIXED_BINARY_BASELINE_PROB,
+            "sample_count": 0,
+            "experimental": True,
+            "statistically_significant": False,
+        }
+
+    model_brier = round(
+        sum(binary_brier_score(prob, actual) for prob, actual in pairs) / n,
+        4,
+    )
+    baseline_brier = round(
+        sum(binary_brier_score(_FIXED_BINARY_BASELINE_PROB, actual) for _, actual in pairs) / n,
+        4,
+    )
+    return {
+        "model_brier": model_brier,
+        "baseline_brier": baseline_brier,
+        "brier_diff": round(model_brier - baseline_brier, 4),
+        "baseline_prob": _FIXED_BINARY_BASELINE_PROB,
+        "sample_count": n,
+        "experimental": True,
+        "statistically_significant": significant,
+    }
+
+
+def _summarize_experimental_markets(
+    rows: Sequence[Mapping[str, Any]],
+    ledger_by_key: Mapping[str, Mapping[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    ou25_pairs: list[tuple[float, bool]] = []
+    btts_pairs: list[tuple[float, bool]] = []
+
+    for row in rows:
+        m_key = str(row.get("match_key", "")).strip()
+        ledger_row = ledger_by_key.get(m_key)
+        hs_raw = row.get("home_score")
+        as_raw = row.get("away_score")
+        has_scores = (
+            hs_raw is not None
+            and as_raw is not None
+            and not isinstance(hs_raw, bool)
+            and not isinstance(as_raw, bool)
+        )
+
+        raw_po25 = row.get("p_over25")
+        if raw_po25 is None and ledger_row is not None:
+            raw_po25 = ledger_row.get("p_over25")
+        act_o25: bool | None = None
+        if row.get("actual_over25") is not None:
+            act_o25 = bool(row["actual_over25"])
+        elif has_scores:
+            act_o25 = (int(hs_raw) + int(as_raw)) >= 3  # type: ignore[arg-type]
+        if raw_po25 is not None and not isinstance(raw_po25, bool) and act_o25 is not None:
+            ou25_pairs.append((float(raw_po25), act_o25))
+
+        raw_pbtts = row.get("p_btts_yes")
+        if raw_pbtts is None and ledger_row is not None:
+            raw_pbtts = ledger_row.get("p_btts_yes")
+        act_btts: bool | None = None
+        if row.get("actual_btts") is not None:
+            act_btts = bool(row["actual_btts"])
+        elif has_scores:
+            act_btts = int(hs_raw) > 0 and int(as_raw) > 0  # type: ignore[arg-type]
+        if raw_pbtts is not None and not isinstance(raw_pbtts, bool) and act_btts is not None:
+            btts_pairs.append((float(raw_pbtts), act_btts))
+
+    return {
+        "ou25": _summarize_single_binary_market_vs_baseline(ou25_pairs),
+        "btts": _summarize_single_binary_market_vs_baseline(btts_pairs),
+    }
+
+
 def _format_recent_settled_item(
     row: Mapping[str, Any],
     ledger_row: Mapping[str, Any] | None = None,
@@ -644,7 +827,7 @@ def build_track_record(
     cal_dict = (
         dict(calibration)
         if calibration is not None
-        else resolve_calibration_state(settled).to_dict()
+        else resolve_calibration_state(settled, model_version=model_version).to_dict()
     )
     bankroll_dict = (
         dict(coupon_bankroll)
@@ -686,6 +869,10 @@ def build_track_record(
         "coupon_bankroll": bankroll_dict,
         "overall_metrics": _summarize_slice(settled),
         "vs_market_metrics": _summarize_vs_market(settled),
+        "shadow_ab_summary": _summarize_shadow_ab(settled),
+        "experimental_market_comparison": _summarize_experimental_markets(
+            settled, ledger_by_key
+        ),
         "by_league": by_league,
         "recent_settled": [
             _format_recent_settled_item(r, ledger_by_key.get(r["match_key"]))

@@ -500,6 +500,43 @@ class PredictionService:
                     away_name=away_name,
                 )
 
+                lam_no_inj, mu_no_inj = dc_params.fitted_expected_goals(
+                    match.home_team_id,
+                    match.away_team_id,
+                    home_attack_mult=1.0,
+                    away_defense_mult=1.0,
+                    away_attack_mult=1.0,
+                    home_defense_mult=1.0,
+                )
+                shadow_poisson_res = predict_score_distribution(
+                    home_attack=home_prof.home_attack,
+                    away_defense=away_prof.away_defense,
+                    away_attack=away_prof.away_attack,
+                    home_defense=home_prof.home_defense,
+                    avg_home_goals=avg_home_dc,
+                    avg_away_goals=avg_away_dc,
+                    expected_home_goals_override=lam_no_inj,
+                    expected_away_goals_override=mu_no_inj,
+                    sample_matches=sample_depth,
+                    rho=effective_rho,
+                    home_ht_attack_share=home_prof.first_half_attack_share,
+                    away_ht_concede_share=away_prof.first_half_concede_share,
+                    away_ht_attack_share=away_prof.first_half_attack_share,
+                    home_ht_concede_share=home_prof.first_half_concede_share,
+                    market_probs=None,
+                    market_blend_alpha=0.0,
+                    temperature=calibration_temperature,
+                )
+                shadow_no_injury: dict[str, float] = {
+                    "lambda_home": float(shadow_poisson_res.expected_home_goals),
+                    "lambda_away": float(shadow_poisson_res.expected_away_goals),
+                    "prob_home_win": float(shadow_poisson_res.home_win_prob),
+                    "prob_draw": float(shadow_poisson_res.draw_prob),
+                    "prob_away_win": float(shadow_poisson_res.away_win_prob),
+                    "prob_over_25": float(shadow_poisson_res.over_25_prob),
+                    "prob_btts_yes": float(shadow_poisson_res.btts_yes_prob),
+                }
+
                 lam_dc, mu_dc = dc_params.fitted_expected_goals(
                     match.home_team_id,
                     match.away_team_id,
@@ -628,6 +665,7 @@ class PredictionService:
                     market_blended=poisson_res.market_blended,
                     market_blend_weight=poisson_res.market_blend_weight,
                     market_comparison=market_comp,
+                    shadow_no_injury=shadow_no_injury,
                 )
                 analysis = TeamAnalysis(
                     match_id=resolved_id,

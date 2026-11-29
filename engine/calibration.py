@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any
 
+from engine.config import CURRENT_MODEL_VERSION
 from engine.models.schemas import ALL_HT_FT_CODES
 
 MIN_TEMPERATURE: float = 0.80
@@ -421,11 +422,17 @@ def resolve_calibration_state(
     historical_prior_temp: float = HISTORICAL_PRIOR_TEMPERATURE,
     min_samples: int = DEFAULT_MIN_SAMPLES,
     improvement_threshold: float = DEFAULT_IMPROVEMENT_THRESHOLD,
+    model_version: str | None = CURRENT_MODEL_VERSION,
 ) -> CalibrationState:
     """Canlı karne yeterliyse karneden, değilse tarihsel öncelden veya nötr 1.0'dan durumu çözer."""
     eff_min = max(2, int(min_samples))
     eff_thresh = max(0.0, float(improvement_threshold))
-    deduped = _deduplicate_settled_records(settled_records)
+    filtered_records = (
+        [r for r in settled_records if _read_field(r, "model_version") == model_version]
+        if model_version is not None
+        else list(settled_records)
+    )
+    deduped = _deduplicate_settled_records(filtered_records)
     valid_samples = _extract_ordered_samples(deduped)
     n = len(valid_samples)
 

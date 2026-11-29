@@ -40,6 +40,7 @@ def _make_sample_cycle():
 class SecurityAndObservabilityTests(unittest.TestCase):
     def setUp(self) -> None:
         get_runner_status().reset()
+        service_app._reset_sync_auth_rate_limit()
         clear_bulletin_memory_cache()
         self._tmp_dir = tempfile.TemporaryDirectory()
         self.tmp_cache_path = Path(self._tmp_dir.name) / "bulletin_cache.json"
@@ -50,6 +51,7 @@ class SecurityAndObservabilityTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self._cache_patcher.stop()
+        service_app._reset_sync_auth_rate_limit()
         clear_bulletin_memory_cache()
         self._tmp_dir.cleanup()
 
@@ -207,6 +209,86 @@ class SecurityAndObservabilityTests(unittest.TestCase):
                     re.IGNORECASE,
                 ),
             )
+
+    def test_root_and_status_mask_raw_last_error_and_upstream_urls(self) -> None:
+        with TestClient(service_app.app) as client:
+            clean_status = client.get("/status").json()
+            clean_root = client.get("/").json()
+            self.assertIsNone(clean_status["last_error"])
+            self.assertIsNone(clean_root["last_error"])
+
+            tracker = get_runner_status()
+            tracker.last_status = "error"
+            tracker.last_error = (
+                "super_lig: HTTPSConnectionPool(host='v3.football.api-sports.io'): "
+                "token=SUPER_SECRET_TOKEN_999"
+            )
+            tracker.leagues["super_lig"].status = "error"
+            tracker.leagues["super_lig"].error = (
+                "https://upstream.internal.example/private?apiKey=SUPER_SECRET_TOKEN_999"
+            )
+
+            with self.assertLogs("app", level="WARNING") as captured_logs:
+                status_resp = client.get("/status")
+                root_json_resp = client.get("/")
+                root_html_resp = client.get("/?format=html")
+
+            self.assertTrue(any("SUPER_SECRET_TOKEN_999" in line for line in captured_logs.output))
+
+            status_payload = status_resp.json()
+            root_payload = root_json_resp.json()
+            html_body = root_html_resp.text
+
+            self.assertEqual(status_payload["last_error"], service_app.SAFE_SYNC_ERROR_MESSAGE)
+            self.assertEqual(root_payload["last_error"], service_app.SAFE_SYNC_ERROR_MESSAGE)
+            self.assertEqual(
+                status_payload["leagues"]["super_lig"]["error"],
+                service_app.SAFE_SYNC_ERROR_MESSAGE,
+            )
+            self.assertEqual(
+                root_payload["leagues"]["super_lig"]["error"],
+                service_app.SAFE_SYNC_ERROR_MESSAGE,
+            )
+            self.assertIn(service_app.SAFE_SYNC_ERROR_MESSAGE, html_body)
+
+            for raw_dump in (json.dumps(status_payload), json.dumps(root_payload), html_body):
+                self.assertNotIn("v3.football.api-sports.io", raw_dump)
+                self.assertNotIn("SUPER_SECRET_TOKEN_999", raw_dump)
+                self.assertNotIn("upstream.internal.example", raw_dump)
+
+    def test_sync_auth_rate_limit_blocks_after_ten_failures_and_resets_on_valid_key(self) -> None:
+        sample_cycle = _make_sample_cycle()
+        with patch.dict(os.environ, {"SYNC_API_KEY": "rate-secret-key"}, clear=False):
+            with TestClient(service_app.app) as client:
+                with patch("app.run_full_cycle", return_value=sample_cycle):
+                    # 9 hatalı deneme -> 401; ardından geçerli anahtar sayacı sıfırlamalı
+                    for _ in range(9):
+                        resp = client.post("/sync", headers={"X-API-Key": "wrong"})
+                        self.assertEqual(resp.status_code, 401)
+
+                    ok_resp = client.post(
+                        "/sync?league=super_lig&dry_run=true",
+                        headers={"X-API-Key": "rate-secret-key"},
+                    )
+                    self.assertEqual(ok_resp.status_code, 200)
+
+                    # Sayaç sıfırlandığı için yeni 10 hatalı deneme 401 döner, 11. deneme 429 döner
+                    t_now = 10_000.0
+                    with patch("app.time.monotonic", side_effect=lambda: t_now):
+                        for _ in range(10):
+                            fail_resp = client.post("/sync", headers={"X-API-Key": "wrong"})
+                            self.assertEqual(fail_resp.status_code, 401)
+
+                        blocked_resp = client.post("/sync", headers={"X-API-Key": "wrong"})
+                        self.assertEqual(blocked_resp.status_code, 429)
+
+                    # 900 saniyelik pencere dolduktan sonra engel kalkar
+                    with patch("app.time.monotonic", side_effect=lambda: t_now + 901.0):
+                        recovered = client.post(
+                            "/sync?league=super_lig&dry_run=true",
+                            headers={"X-API-Key": "rate-secret-key"},
+                        )
+                        self.assertEqual(recovered.status_code, 200)
 
 
 if __name__ == "__main__":

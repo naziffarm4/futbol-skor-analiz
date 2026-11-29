@@ -18,7 +18,7 @@ if __package__ in (None, ""):
 from engine.archive import save_snapshot
 from engine.bulletin import export_bulletin_file
 from engine.calibration import resolve_calibration_state
-from engine.config import LeagueId, Settings
+from engine.config import CURRENT_MODEL_VERSION, LeagueId, Settings
 from engine.ledger import load_ledger_records
 from engine.runner import run_full_cycle
 
@@ -108,7 +108,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             else (args.export_bulletin.parent / "ledger")
         )
         existing_settled = load_ledger_records(effective_ledger_dir / "settled_results.jsonl")
-        cal_state = resolve_calibration_state(existing_settled)
+        cal_state = resolve_calibration_state(
+            existing_settled,
+            model_version=CURRENT_MODEL_VERSION,
+        )
         cycle = run_full_cycle(
             leagues=target_leagues,
             persist=export_persist,

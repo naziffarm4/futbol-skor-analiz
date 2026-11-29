@@ -15,29 +15,37 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+from engine import verify_ledger_hash_chain as pkg_verify_ledger_hash_chain
 from engine.backtest.metrics import (
     binary_brier_score,
     multiclass_brier_score,
     multiclass_log_loss,
     ranked_probability_score,
 )
-from engine.bulletin import export_bulletin_file
+from engine.bulletin import build_bulletin_payload, export_bulletin_file
 from engine.cli import main as cli_main
 from engine.config import DEFAULT_SEASON, LEAGUES, PROJECT_ROOT, LeagueId
+from engine.coupons import build_weekly_iddaa_coupons, freeze_coupons, settle_coupons
 from engine.evaluator import build_track_record, save_track_record, settle_finished_matches
 from engine.ledger import (
     CURRENT_MODEL_VERSION,
+    GENESIS_PREV_HASH,
     canonical_match_key,
+    compute_record_hash,
     freeze_bulletin_predictions,
     load_ledger_records,
     merge_jsonl_records,
+    verify_ledger_hash_chain,
 )
 from engine.models.schemas import (
     ALL_HT_FT_CODES,
     HT_FT_LABELS_TR,
+    ImpactLevel,
+    Injury,
     League,
     Match,
     MatchStatus,
+    PlayerPosition,
     Team,
 )
 from engine.predictors.service import PredictionService
@@ -872,6 +880,377 @@ class LedgerAndEvaluatorTests(unittest.TestCase):
         self.assertEqual(cli_summary["settled_predictions"], 0)
         self.assertTrue((cli_out_dir / "track_record.json").is_file())
         self.assertTrue((cli_ledger / "predictions_ledger.jsonl").is_file())
+
+    def test_hash_chain_genesis_legacy_compat_tamper_and_all_four_ledgers(self) -> None:
+        self.assertIs(pkg_verify_ledger_hash_chain, verify_ledger_hash_chain)
+
+        pred_ledger = self.tmp_dir / "predictions_ledger.jsonl"
+        settled_ledger = self.tmp_dir / "settled_results.jsonl"
+        coupons_ledger = self.tmp_dir / "coupons_ledger.jsonl"
+        settled_coupons_ledger = self.tmp_dir / "settled_coupons.jsonl"
+
+        legacy_pred = {
+            "match_key": "ligue_1|2025-2026|psg|monaco|2026-11-01",
+            "league_id": "ligue_1",
+            "season": "2025-2026",
+            "round": 10,
+            "home_team": "PSG",
+            "away_team": "Monaco",
+            "kickoff_utc": "2026-11-01T20:00:00+00:00",
+            "frozen_at": "2026-11-01T08:00:00+00:00",
+            "model_version": CURRENT_MODEL_VERSION,
+            "p_home": 0.62,
+            "p_draw": 0.21,
+            "p_away": 0.17,
+        }
+        pred_ledger.write_text(json.dumps(legacy_pred, ensure_ascii=False) + "\n", encoding="utf-8")
+
+        t_freeze = datetime(2026, 12, 1, 8, 0, tzinfo=UTC)
+        t_settle = datetime(2026, 12, 8, 9, 0, tzinfo=UTC)
+        m1 = _make_bulletin_match(
+            match_id=1,
+            league_id="super_lig",
+            home_name="Galatasaray",
+            away_name="Fenerbahçe",
+            match_date="2026-12-05T17:00:00+00:00",
+            market_comparison={"p_home": 0.48, "p_draw": 0.28, "p_away": 0.24},
+        )
+        m2 = _make_bulletin_match(
+            match_id=2,
+            league_id="la_liga",
+            home_name="Real Madrid",
+            away_name="Barcelona",
+            match_date="2026-12-06T20:00:00+00:00",
+            market_comparison={"p_home": 0.46, "p_draw": 0.29, "p_away": 0.25},
+        )
+        bulletin = _wrap_bulletin({"super_lig": [m1], "la_liga": [m2]}, season="2025-2026")
+        frozen_preds = freeze_bulletin_predictions(bulletin, pred_ledger, now_utc=t_freeze)
+        self.assertEqual(len(frozen_preds), 3)
+
+        disk_preds = load_ledger_records(pred_ledger)
+        self.assertNotIn("record_hash", disk_preds[0])
+        self.assertNotIn("prev_hash", disk_preds[0])
+        self.assertEqual(disk_preds[1]["prev_hash"], GENESIS_PREV_HASH)
+        self.assertEqual(disk_preds[1]["record_hash"], compute_record_hash(disk_preds[1]))
+        self.assertEqual(disk_preds[2]["prev_hash"], disk_preds[1]["record_hash"])
+        self.assertEqual(disk_preds[2]["record_hash"], compute_record_hash(disk_preds[2]))
+
+        ver_pred = verify_ledger_hash_chain(disk_preds)
+        self.assertTrue(ver_pred["valid"])
+        self.assertEqual(ver_pred["legacy_unhashed_count"], 1)
+        self.assertEqual(ver_pred["checked_count"], 2)
+        self.assertEqual(ver_pred["broken_indices"], [])
+
+        # Müdahale (tamper) algılama: değer değiştiğinde ve zincir koptuğunda yakalamalı
+        tampered_value = copy.deepcopy(disk_preds)
+        tampered_value[1]["p_home"] = 0.99
+        ver_tampered_1 = verify_ledger_hash_chain(tampered_value)
+        self.assertFalse(ver_tampered_1["valid"])
+        self.assertIn(1, ver_tampered_1["broken_indices"])
+
+        tampered_rehash_one = copy.deepcopy(tampered_value)
+        tampered_rehash_one[1]["record_hash"] = compute_record_hash(tampered_rehash_one[1])
+        ver_tampered_2 = verify_ledger_hash_chain(tampered_rehash_one)
+        self.assertFalse(ver_tampered_2["valid"])
+        self.assertEqual(ver_tampered_2["broken_indices"], [2])
+
+        # settled_results.jsonl (önce İY skorsuz, sonra İY backfill ile) zincir bütünlüğü
+        finished_no_ht = [
+            {
+                "league_id": "super_lig",
+                "season": "2025-2026",
+                "home_team": "Galatasaray",
+                "away_team": "Fenerbahçe",
+                "match_date": "2026-12-05T17:00:00Z",
+                "status": "FINISHED",
+                "home_score": 2,
+                "away_score": 1,
+                "ht_home_score": None,
+                "ht_away_score": None,
+            },
+            {
+                "league_id": "la_liga",
+                "season": "2025-2026",
+                "home_team": "Real Madrid",
+                "away_team": "Barcelona",
+                "match_date": "2026-12-06T20:00:00Z",
+                "status": "FINISHED",
+                "home_score": 1,
+                "away_score": 1,
+                "ht_home_score": 0,
+                "ht_away_score": 1,
+            },
+        ]
+        settle_finished_matches(disk_preds, finished_no_ht, settled_ledger, now_utc=t_settle)
+        self.assertTrue(verify_ledger_hash_chain(load_ledger_records(settled_ledger))["valid"])
+
+        finished_with_ht = copy.deepcopy(finished_no_ht)
+        finished_with_ht[0]["ht_home_score"] = 1
+        finished_with_ht[0]["ht_away_score"] = 0
+        settle_finished_matches(disk_preds, finished_with_ht, settled_ledger, now_utc=t_settle)
+        ver_settled = verify_ledger_hash_chain(load_ledger_records(settled_ledger))
+        self.assertTrue(ver_settled["valid"])
+        self.assertEqual(ver_settled["checked_count"], 2)
+
+        # coupons_ledger.jsonl ve settled_coupons.jsonl zincir bütünlüğü
+        coupons = build_weekly_iddaa_coupons(bulletin, None, now_utc=t_freeze)
+        self.assertGreaterEqual(len(coupons), 1)
+        frozen_c = freeze_coupons(coupons, coupons_ledger, now_utc=t_freeze)
+        ver_coupons = verify_ledger_hash_chain(load_ledger_records(coupons_ledger))
+        self.assertTrue(ver_coupons["valid"])
+        self.assertGreaterEqual(ver_coupons["checked_count"], 1)
+
+        settle_coupons(
+            frozen_c,
+            load_ledger_records(settled_ledger),
+            finished_with_ht,
+            settled_coupons_ledger,
+            now_utc=t_settle,
+        )
+        ver_settled_coupons = verify_ledger_hash_chain(load_ledger_records(settled_coupons_ledger))
+        self.assertTrue(ver_settled_coupons["valid"])
+        self.assertGreaterEqual(ver_settled_coupons["checked_count"], 1)
+
+    def test_shadow_no_injury_service_ledger_evaluator_and_ab_summary(self) -> None:
+        teams = [
+            Team(id=1, league_id=LeagueId.SUPER_LIG, name="Galatasaray"),
+            Team(id=2, league_id=LeagueId.SUPER_LIG, name="Fenerbahçe"),
+            Team(id=3, league_id=LeagueId.SUPER_LIG, name="Beşiktaş"),
+        ]
+        t_base = datetime(2026, 11, 1, 17, 0, tzinfo=UTC)
+        kickoff_sched = datetime(2026, 12, 10, 17, 0, tzinfo=UTC)
+        matches = [
+            Match(
+                id=1,
+                league_id=LeagueId.SUPER_LIG,
+                home_team_id=1,
+                away_team_id=3,
+                match_date=t_base,
+                round=1,
+                status=MatchStatus.FINISHED,
+                home_score=3,
+                away_score=0,
+            ),
+            Match(
+                id=2,
+                league_id=LeagueId.SUPER_LIG,
+                home_team_id=3,
+                away_team_id=2,
+                match_date=t_base + timedelta(days=7),
+                round=2,
+                status=MatchStatus.FINISHED,
+                home_score=1,
+                away_score=1,
+            ),
+            Match(
+                id=3,
+                league_id=LeagueId.SUPER_LIG,
+                home_team_id=1,
+                away_team_id=2,
+                match_date=kickoff_sched,
+                round=3,
+                status=MatchStatus.SCHEDULED,
+            ),
+        ]
+        injuries = [
+            Injury(
+                id=10,
+                team_id=1,
+                player_name="Victor Osimhen",
+                position=PlayerPosition.FW,
+                reason="Arka adale sakatlığı",
+                impact_level=ImpactLevel.HIGH,
+                verified_by_multiple_sources=True,
+                importance_score=0.92,
+            )
+        ]
+        svc = PredictionService()
+        res_inj = svc.run(
+            matches=matches,
+            injuries=injuries,
+            teams=teams,
+            only_next_round=True,
+            persist=False,
+        )
+        res_clean = svc.run(
+            matches=matches,
+            injuries=(),
+            teams=teams,
+            only_next_round=True,
+            persist=False,
+        )
+        pred = res_inj.predictions[0]
+        pred_clean = res_clean.predictions[0]
+        self.assertFalse(pred.market_blended)
+        self.assertIsNotNone(pred.shadow_no_injury)
+        self.assertNotIn("shadow_no_injury", pred.to_db_payload())
+        shadow = pred.shadow_no_injury or {}
+        self.assertEqual(
+            set(shadow.keys()),
+            {
+                "lambda_home",
+                "lambda_away",
+                "prob_home_win",
+                "prob_draw",
+                "prob_away_win",
+                "prob_over_25",
+                "prob_btts_yes",
+            },
+        )
+        self.assertGreater(shadow["lambda_home"], res_inj.bundles[0].poisson.expected_home_goals)
+        self.assertGreater(shadow["prob_home_win"], pred.p_home)
+        self.assertAlmostEqual(shadow["prob_home_win"], pred_clean.p_home, places=4)
+
+        # Bülten -> Defter dondurma -> Sonuçlandırma -> Karne shadow_ab_summary
+        lg_pipe = LeaguePipelineResult(
+            league=League(
+                id=LeagueId.SUPER_LIG,
+                name="Süper Lig",
+                country="Turkey",
+                season="2025-2026",
+            ),
+            teams=teams,
+            matches=matches,
+            injuries=injuries,
+            persisted=False,
+        )
+        mock_pipe = MagicMock()
+        mock_pipe.run_league.return_value = lg_pipe
+        cycle = run_full_cycle(
+            leagues=[LeagueId.SUPER_LIG],
+            persist=False,
+            only_next_round=True,
+            status_tracker=RunnerStatus(),
+            ingestion_pipeline=mock_pipe,
+            prediction_service=svc,
+        )
+        bulletin = build_bulletin_payload(cycle)
+        self.assertEqual(bulletin["experimental_markets"], ["ou25", "btts"])
+
+        ledger_path = self.tmp_dir / "shadow_preds.jsonl"
+        settled_path = self.tmp_dir / "shadow_settled.jsonl"
+        frozen = freeze_bulletin_predictions(
+            bulletin,
+            ledger_path,
+            now_utc=kickoff_sched - timedelta(hours=6),
+        )
+        self.assertEqual(len(frozen), 1)
+        self.assertIsNotNone(frozen[0]["shadow_no_injury"])
+
+        settled = settle_finished_matches(
+            frozen,
+            [
+                {
+                    "league_id": "super_lig",
+                    "season": "2025-2026",
+                    "home_team": "Galatasaray",
+                    "away_team": "Fenerbahçe",
+                    "match_date": kickoff_sched.isoformat(),
+                    "status": "FINISHED",
+                    "home_score": 1,
+                    "away_score": 2,
+                    "ht_home_score": 0,
+                    "ht_away_score": 1,
+                }
+            ],
+            settled_path,
+            now_utc=kickoff_sched + timedelta(hours=3),
+        )
+        self.assertEqual(len(settled), 1)
+        s_row = settled[0]
+        exp_srps = ranked_probability_score(
+            shadow["prob_home_win"],
+            shadow["prob_draw"],
+            shadow["prob_away_win"],
+            1,
+            2,
+        )
+        exp_sll = multiclass_log_loss(
+            shadow["prob_home_win"],
+            shadow["prob_draw"],
+            shadow["prob_away_win"],
+            1,
+            2,
+        )
+        exp_sbrier = multiclass_brier_score(
+            shadow["prob_home_win"],
+            shadow["prob_draw"],
+            shadow["prob_away_win"],
+            1,
+            2,
+        )
+        self.assertAlmostEqual(s_row["shadow_rps"], exp_srps, places=5)
+        self.assertAlmostEqual(s_row["shadow_log_loss"], exp_sll, places=5)
+        self.assertAlmostEqual(s_row["shadow_brier_1x2"], exp_sbrier, places=5)
+        # Ev sahibi sakatlığı deplasman galibiyetinde üretim hatasını gölge modele göre düşürür (delta < 0)
+        self.assertLess(s_row["rps_1x2"], s_row["shadow_rps"])
+
+        tr_small = build_track_record(
+            frozen,
+            settled,
+            now_utc=kickoff_sched + timedelta(hours=4),
+        )
+        ab = tr_small["shadow_ab_summary"]
+        self.assertEqual(ab["sample_count"], 1)
+        self.assertFalse(ab["statistically_significant"])
+        self.assertLess(ab["delta_rps"], 0.0)
+        self.assertLess(ab["delta_log_loss"], 0.0)
+        self.assertIn("30", ab["note"])
+
+    def test_experimental_market_comparison_fixed_baseline_brier(self) -> None:
+        settled_rows: list[dict[str, Any]] = []
+        for idx in range(30):
+            day = (idx % 28) + 1
+            settled_rows.append(
+                {
+                    "match_key": f"super_lig|2025-2026|h{idx}|a{idx}|2026-11-{day:02d}",
+                    "league_id": "super_lig",
+                    "season": "2025-2026",
+                    "round": idx + 1,
+                    "kickoff_utc": f"2026-11-{day:02d}T18:00:00+00:00",
+                    "frozen_at": f"2026-11-{day:02d}T08:00:00+00:00",
+                    "settled_at": f"2026-11-{day:02d}T21:00:00+00:00",
+                    "model_version": CURRENT_MODEL_VERSION,
+                    "home_team": f"Ev {idx}",
+                    "away_team": f"Dep {idx}",
+                    "home_score": 2,
+                    "away_score": 1,
+                    "p_home": 0.55,
+                    "p_draw": 0.25,
+                    "p_away": 0.20,
+                    "p_over25": 0.70,
+                    "p_btts_yes": 0.35,
+                    "actual_over25": True,
+                    "actual_btts": True,
+                    "hit_1x2": True,
+                    "hit_over25": True,
+                    "hit_btts": False,
+                    "hit_exact_score": True,
+                    "rps_1x2": 0.12,
+                    "brier_1x2": 0.24,
+                    "log_loss_1x2": 0.60,
+                    "brier_over25": 0.09,
+                }
+            )
+
+        tr_10 = build_track_record(settled_rows[:10], settled_rows[:10])
+        exp_10 = tr_10["experimental_market_comparison"]
+        self.assertTrue(exp_10["ou25"]["experimental"])
+        self.assertFalse(exp_10["ou25"]["statistically_significant"])
+        self.assertEqual(exp_10["ou25"]["sample_count"], 10)
+        self.assertAlmostEqual(exp_10["ou25"]["model_brier"], 0.09, places=4)
+        self.assertAlmostEqual(exp_10["ou25"]["baseline_brier"], 0.25, places=4)
+        self.assertAlmostEqual(exp_10["ou25"]["brier_diff"], -0.16, places=4)
+
+        self.assertTrue(exp_10["btts"]["experimental"])
+        self.assertFalse(exp_10["btts"]["statistically_significant"])
+        self.assertAlmostEqual(exp_10["btts"]["model_brier"], 0.4225, places=4)
+        self.assertAlmostEqual(exp_10["btts"]["baseline_brier"], 0.25, places=4)
+        self.assertAlmostEqual(exp_10["btts"]["brier_diff"], 0.1725, places=4)
+
+        tr_30 = build_track_record(settled_rows, settled_rows)
+        self.assertTrue(tr_30["experimental_market_comparison"]["ou25"]["statistically_significant"])
+        self.assertTrue(tr_30["experimental_market_comparison"]["btts"]["statistically_significant"])
 
 
 if __name__ == "__main__":

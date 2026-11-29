@@ -501,6 +501,50 @@ class CalibrationAndFeedbackTests(unittest.TestCase):
             self.assertTrue(passed_state["active"])
             self.assertEqual(passed_state["source"], "live_ledger_feedback")
 
+    def test_resolve_calibration_state_filters_out_mismatched_model_version(self) -> None:
+        t0 = datetime(2026, 8, 15, 18, 0, tzinfo=UTC)
+        outcomes = [(2, 0), (1, 1), (0, 1), (1, 0), (0, 0)]
+        legacy_rows: list[dict[str, Any]] = []
+        for i in range(40):
+            row = _make_settled_row(
+                i,
+                p_home=0.84,
+                p_draw=0.10,
+                p_away=0.06,
+                home_score=outcomes[i % len(outcomes)][0],
+                away_score=outcomes[i % len(outcomes)][1],
+                kickoff_base=t0,
+            )
+            row["model_version"] = "dc_mle_v3_legacy"
+            legacy_rows.append(row)
+
+        current_rows = [
+            _make_settled_row(
+                40 + j,
+                p_home=0.84,
+                p_draw=0.10,
+                p_away=0.06,
+                home_score=outcomes[j % len(outcomes)][0],
+                away_score=outcomes[j % len(outcomes)][1],
+                kickoff_base=t0,
+            )
+            for j in range(10)
+        ]
+        mixed = [*legacy_rows, *current_rows]
+
+        # Varsayılan olarak yalnızca CURRENT_MODEL_VERSION (10 kayıt < 30) havuza alınır
+        st_filtered = resolve_calibration_state(mixed)
+        self.assertFalse(st_filtered.active)
+        self.assertEqual(st_filtered.temperature, 1.0)
+        self.assertEqual(st_filtered.source, "neutral")
+        self.assertEqual(st_filtered.settled_matches_used, 10)
+
+        # model_version=None tüm sürümleri kabul eder (50 kayıt >= 30)
+        st_unfiltered = resolve_calibration_state(mixed, model_version=None)
+        self.assertTrue(st_unfiltered.active)
+        self.assertEqual(st_unfiltered.settled_matches_used, 50)
+        self.assertEqual(st_unfiltered.source, "live_ledger_feedback")
+
 
 if __name__ == "__main__":
     unittest.main()

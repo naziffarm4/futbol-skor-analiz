@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import math
 import os
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
-from engine.config import PROJECT_ROOT
+from engine.config import CURRENT_MODEL_VERSION, PROJECT_ROOT
 from engine.predictors.dc_fit import DEFAULT_DC_CARRY_WEIGHT, DEFAULT_DC_REG_LAMBDA
 from engine.predictors.poisson import DEFAULT_DIXON_COLES_RHO
 from engine.predictors.ratings import DEFAULT_TIME_DECAY_XI
@@ -19,8 +21,17 @@ from engine.scrapers.fusion import TeamAliasResolver, fold_ascii
 
 logger = logging.getLogger(__name__)
 
-CURRENT_MODEL_VERSION: str = "dc_mle_v4_pure"
+GENESIS_PREV_HASH: str = "GENESIS"
 DEFAULT_LEDGER_DIR: Path = PROJECT_ROOT / "engine" / "data" / "ledger"
+_SHADOW_NO_INJURY_KEYS: tuple[str, ...] = (
+    "lambda_home",
+    "lambda_away",
+    "prob_home_win",
+    "prob_draw",
+    "prob_away_win",
+    "prob_over_25",
+    "prob_btts_yes",
+)
 
 DEFAULT_PARAMS_SNAPSHOT: dict[str, float] = {
     "reg_lambda": float(DEFAULT_DC_REG_LAMBDA),
@@ -100,6 +111,123 @@ def load_ledger_records(ledger_path: Path) -> list[dict[str, Any]]:
     return records
 
 
+def compute_record_hash(record: Mapping[str, Any]) -> str:
+    """Kaydın `record_hash` alanı hariç kanonik JSON SHA-256 hex özetini üretir."""
+    payload = {k: v for k, v in record.items() if k != "record_hash"}
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _last_valid_record_hash(records: Sequence[Mapping[str, Any]]) -> str:
+    if not records:
+        return GENESIS_PREV_HASH
+    raw_last = records[-1].get("record_hash")
+    if isinstance(raw_last, str) and raw_last.strip():
+        return raw_last.strip()
+    return GENESIS_PREV_HASH
+
+
+def seal_new_ledger_records(
+    existing_records: Sequence[Mapping[str, Any]],
+    new_records: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Mevcut kayıtları değiştirmeden yalnızca yeni kayıtlara prev_hash ve record_hash mühürler."""
+    prev_hash = _last_valid_record_hash(existing_records)
+    sealed: list[dict[str, Any]] = []
+    for raw_rec in new_records:
+        rec = {k: v for k, v in raw_rec.items() if k not in ("prev_hash", "record_hash")}
+        rec["prev_hash"] = prev_hash
+        rec_hash = compute_record_hash(rec)
+        rec["record_hash"] = rec_hash
+        prev_hash = rec_hash
+        sealed.append(rec)
+    return sealed
+
+
+def rechain_records_preserving_legacy(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    start_index: int = 0,
+) -> list[dict[str, Any]]:
+    """Eski (hash'siz) kayıtlara dokunmadan start_index sonrasındaki hash'li kayıt zincirini günceller."""
+    eff_start = max(0, int(start_index))
+    out: list[dict[str, Any]] = [dict(r) for r in records[:eff_start]]
+    prev_hash = _last_valid_record_hash(out)
+    for raw_rec in records[eff_start:]:
+        rec = dict(raw_rec)
+        raw_hash = rec.get("record_hash")
+        if raw_hash is None:
+            out.append(rec)
+            prev_hash = GENESIS_PREV_HASH
+            continue
+        rec["prev_hash"] = prev_hash
+        rec_hash = compute_record_hash(rec)
+        rec["record_hash"] = rec_hash
+        prev_hash = rec_hash
+        out.append(rec)
+    return out
+
+
+def verify_ledger_hash_chain(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Defter kayıtlarının SHA-256 hash zincirini doğrular; eski hash'siz kayıtları ayrı sayar."""
+    checked_count = 0
+    legacy_unhashed_count = 0
+    broken_indices: list[int] = []
+
+    for idx, rec in enumerate(records):
+        raw_hash = rec.get("record_hash")
+        if "record_hash" not in rec or raw_hash is None:
+            if rec.get("prev_hash") is not None:
+                broken_indices.append(idx)
+            else:
+                legacy_unhashed_count += 1
+            continue
+
+        checked_count += 1
+        if idx == 0:
+            expected_prev = GENESIS_PREV_HASH
+        else:
+            prev_raw = records[idx - 1].get("record_hash")
+            expected_prev = (
+                prev_raw.strip()
+                if isinstance(prev_raw, str) and prev_raw.strip()
+                else GENESIS_PREV_HASH
+            )
+
+        if (
+            not isinstance(raw_hash, str)
+            or not raw_hash.strip()
+            or rec.get("prev_hash") != expected_prev
+            or raw_hash != compute_record_hash(rec)
+        ):
+            broken_indices.append(idx)
+
+    return {
+        "valid": len(broken_indices) == 0,
+        "checked_count": checked_count,
+        "legacy_unhashed_count": legacy_unhashed_count,
+        "broken_indices": broken_indices,
+    }
+
+
+def _normalize_shadow_no_injury(raw: Any) -> dict[str, float] | None:
+    if not isinstance(raw, Mapping):
+        return None
+    out: dict[str, float] = {}
+    for key in _SHADOW_NO_INJURY_KEYS:
+        val = raw.get(key)
+        if val is None or isinstance(val, bool):
+            return None
+        try:
+            fval = float(val)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(fval):
+            return None
+        out[key] = round(fval, 6)
+    return out
+
+
 def _write_jsonl_atomic(target: Path, records: list[dict[str, Any]]) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
@@ -173,12 +301,14 @@ def merge_jsonl_records(
                 enriched[ht_field] = rec.get(ht_field)
             by_key[key] = enriched
 
-    merged = sorted(
-        by_key.values(),
-        key=lambda r: (
-            str(r.get(sort_field) or ""),
-            tuple(str(r.get(f, "")) for f in key_fields),
-        ),
+    merged = rechain_records_preserving_legacy(
+        sorted(
+            by_key.values(),
+            key=lambda r: (
+                str(r.get(sort_field) or ""),
+                tuple(str(r.get(f, "")) for f in key_fields),
+            ),
+        )
     )
     target = Path(output_path) if output_path is not None else primary
     if merged or output_path is not None:
@@ -317,6 +447,7 @@ def freeze_bulletin_predictions(
                 "market_comparison": (
                     dict(market_comp) if isinstance(market_comp, Mapping) else None
                 ),
+                "shadow_no_injury": _normalize_shadow_no_injury(pred.get("shadow_no_injury")),
             }
 
             existing_keys.add((m_key, model_version))
@@ -326,6 +457,7 @@ def freeze_bulletin_predictions(
 
     target.parent.mkdir(parents=True, exist_ok=True)
     if newly_appended:
+        newly_appended = seal_new_ledger_records(existing, newly_appended)
         with target.open("a", encoding="utf-8") as handle:
             for rec in newly_appended:
                 handle.write(json.dumps(rec, ensure_ascii=False) + "\n")

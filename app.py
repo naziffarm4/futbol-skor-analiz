@@ -7,7 +7,9 @@ import html
 import logging
 import os
 import secrets
+import threading
 import time
+from collections import deque
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -30,6 +32,20 @@ logger = logging.getLogger(__name__)
 
 START_MONOTONIC = time.monotonic()
 sync_lock = asyncio.Lock()
+
+SAFE_SYNC_ERROR_MESSAGE: str = (
+    "Son senkronizasyonda kaynak erişim hatası oluştu; ayrıntılar sunucu günlüğünde."
+)
+SYNC_AUTH_RATE_LIMIT_WINDOW_SECONDS: float = 900.0
+SYNC_AUTH_RATE_LIMIT_MAX_FAILURES: int = 10
+_failed_sync_auth_by_ip: dict[str, deque[float]] = {}
+_sync_auth_rate_lock = threading.Lock()
+
+
+def _reset_sync_auth_rate_limit() -> None:
+    """Test izolasyonu için IP bazlı başarısız kimlik doğrulama sayaçlarını temizler."""
+    with _sync_auth_rate_lock:
+        _failed_sync_auth_by_ip.clear()
 
 
 def _parse_float_env(name: str, default: float, *, allow_zero: bool = False) -> float:
@@ -122,22 +138,56 @@ def _is_scheduler_running(request: Request) -> bool:
 
 def require_sync_api_key(request: Request) -> None:
     expected = os.getenv("SYNC_API_KEY", "").strip()
+    if not expected:
+        raise HTTPException(
+            status_code=401,
+            detail="Geçersiz veya eksik API anahtarı.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    client_ip = request.client.host if request.client and request.client.host else "unknown"
+    now_mono = time.monotonic()
+
     candidate = request.headers.get("x-api-key", "").strip()
     if not candidate:
         auth = request.headers.get("authorization", "").strip()
         scheme, _, token = auth.partition(" ")
         if scheme.lower() == "bearer":
             candidate = token.strip()
-    if (
-        not expected
-        or not candidate
-        or not secrets.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
-    ):
-        raise HTTPException(
-            status_code=401,
-            detail="Geçersiz veya eksik API anahtarı.",
-            headers={"WWW-Authenticate": "Bearer"},
+
+    with _sync_auth_rate_lock:
+        bucket = _failed_sync_auth_by_ip.get(client_ip)
+        if bucket is not None:
+            while bucket and (now_mono - bucket[0]) > SYNC_AUTH_RATE_LIMIT_WINDOW_SECONDS:
+                bucket.popleft()
+            if not bucket:
+                _failed_sync_auth_by_ip.pop(client_ip, None)
+                bucket = None
+
+        if bucket is not None and len(bucket) >= SYNC_AUTH_RATE_LIMIT_MAX_FAILURES:
+            raise HTTPException(
+                status_code=429,
+                detail="Çok fazla başarısız kimlik doğrulama denemesi. Lütfen daha sonra tekrar deneyin.",
+            )
+
+        is_valid = bool(
+            candidate
+            and secrets.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
         )
+        if is_valid:
+            _failed_sync_auth_by_ip.pop(client_ip, None)
+            return
+
+        if bucket is None:
+            bucket = deque()
+            _failed_sync_auth_by_ip[client_ip] = bucket
+        bucket.append(now_mono)
+
+    raise HTTPException(
+        status_code=401,
+        detail="Geçersiz veya eksik API anahtarı.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
 
 
 def _bulletin_age_seconds() -> float | None:
@@ -156,8 +206,27 @@ def _bulletin_age_seconds() -> float | None:
     return max(0.0, round((datetime.now(UTC) - parsed_dt).total_seconds(), 1))
 
 
-def _build_overview_payload(request: Request) -> dict[str, Any]:
+def _sanitized_runner_status() -> dict[str, Any]:
     state = get_runner_status().to_dict()
+    raw_last_error = state.get("last_error")
+    if raw_last_error:
+        logger.warning("Maskelenen son senkronizasyon hatası: %s", raw_last_error)
+        state["last_error"] = SAFE_SYNC_ERROR_MESSAGE
+    else:
+        state["last_error"] = None
+
+    leagues = state.get("leagues")
+    if isinstance(leagues, dict):
+        for lg_id, lg in leagues.items():
+            if isinstance(lg, dict) and lg.get("error"):
+                if not raw_last_error:
+                    logger.warning("Maskelenen lig senkronizasyon hatası (%s): %s", lg_id, lg["error"])
+                lg["error"] = SAFE_SYNC_ERROR_MESSAGE
+    return state
+
+
+def _build_overview_payload(request: Request) -> dict[str, Any]:
+    state = _sanitized_runner_status()
     return {
         "service": "Futbol Skor ve Analiz Motoru",
         "status": state["last_status"],
@@ -165,6 +234,7 @@ def _build_overview_payload(request: Request) -> dict[str, Any]:
         "scheduler_active": _is_scheduler_running(request),
         "uptime": _uptime_seconds(),
         "last_updated_at": state["last_run_finished_at"],
+        "last_error": state["last_error"],
         "leagues": state["leagues"],
     }
 
@@ -173,6 +243,11 @@ def _render_dashboard_html(payload: dict[str, Any]) -> str:
     status_text = html.escape(str(payload["status"]))
     updated = html.escape(str(payload["last_updated_at"] or "Henüz çalıştırılmadı"))
     uptime = html.escape(f"{payload['uptime']} sn")
+    error_card = (
+        f'\n    <div class="card"><strong>Uyarı:</strong> {html.escape(str(payload["last_error"]))}</div>'
+        if payload.get("last_error")
+        else ""
+    )
 
     rows: list[str] = []
     for lg in payload["leagues"].values():
@@ -208,7 +283,7 @@ def _render_dashboard_html(payload: dict[str, Any]) -> str:
   <div class="meta">
     <div class="card"><strong>Durum:</strong> {status_text}</div>
     <div class="card"><strong>Son Güncelleme:</strong> {updated}</div>
-    <div class="card"><strong>Çalışma Süresi:</strong> {uptime}</div>
+    <div class="card"><strong>Çalışma Süresi:</strong> {uptime}</div>{error_card}
   </div>
   <table>
     <thead>
@@ -251,7 +326,7 @@ async def health(request: Request) -> dict[str, Any]:
 
 @app.get("/status")
 async def status(request: Request) -> dict[str, Any]:
-    data = get_runner_status().to_dict()
+    data = _sanitized_runner_status()
     data["uptime"] = _uptime_seconds()
     data["scheduler_active"] = _is_scheduler_running(request)
     return data
@@ -352,4 +427,5 @@ async def sync_v1(
 
 
 if __name__ == "__main__":
-    uvicorn.run("app:app", host="0.0.0.0", port=7860)
+    # Konteyner giriş noktası 7860 portunda tüm arayüzleri dinlemelidir.
+    uvicorn.run("app:app", host="0.0.0.0", port=7860)  # nosec B104

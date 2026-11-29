@@ -22,6 +22,7 @@ from engine.ledger import (
     canonical_team_slug,
     load_ledger_records,
     parse_utc_datetime,
+    seal_new_ledger_records,
 )
 from engine.models.schemas import ALL_HT_FT_CODES, Match, MatchStatus
 
@@ -41,6 +42,7 @@ COUPON_TITLES: dict[str, str] = {
     "ht_ft_surprise": "İY/MS Sürpriz Kuponu",
 }
 COUPON_TYPE_ORDER: tuple[str, ...] = ("model_3fold", "value_ev", "ht_ft_surprise")
+EXPERIMENTAL_MARKETS: frozenset[str] = frozenset({"OU25", "BTTS"})
 
 _LEAGUE_NAMES: dict[str, str] = {lid.value: meta.name for lid, meta in LEAGUES.items()}
 _MAX_FALLBACK_DATE_SHIFT_DAYS = 4
@@ -608,37 +610,39 @@ def _standard_market_options(em: _EligibleMatch) -> list[dict[str, Any]]:
                 )
             )
 
-    p_over = float(pred.get("p_over25", 0.0))
-    p_under = float(pred.get("p_under25", max(0.0, 1.0 - p_over)))
-    ou_probs = {"Üst": p_over, "Alt": p_under}
-    for code in ("Üst", "Alt"):
-        if code in em.odds_ou25 and ou_probs[code] > 0.0:
-            options.append(
-                _make_selection(
-                    em,
-                    market="OU25",
-                    selection_label=f"2.5 {code}",
-                    selection_code=code,
-                    odds=em.odds_ou25[code],
-                    model_prob=ou_probs[code],
+    if "OU25" not in EXPERIMENTAL_MARKETS:
+        p_over = float(pred.get("p_over25", 0.0))
+        p_under = float(pred.get("p_under25", max(0.0, 1.0 - p_over)))
+        ou_probs = {"Üst": p_over, "Alt": p_under}
+        for code in ("Üst", "Alt"):
+            if code in em.odds_ou25 and ou_probs[code] > 0.0:
+                options.append(
+                    _make_selection(
+                        em,
+                        market="OU25",
+                        selection_label=f"2.5 {code}",
+                        selection_code=code,
+                        odds=em.odds_ou25[code],
+                        model_prob=ou_probs[code],
+                    )
                 )
-            )
 
-    p_btts_yes = float(pred.get("p_btts_yes", 0.0))
-    p_btts_no = float(pred.get("p_btts_no", max(0.0, 1.0 - p_btts_yes)))
-    btts_probs = {"KG Var": p_btts_yes, "KG Yok": p_btts_no}
-    for code in ("KG Var", "KG Yok"):
-        if code in em.odds_btts and btts_probs[code] > 0.0:
-            options.append(
-                _make_selection(
-                    em,
-                    market="BTTS",
-                    selection_label=code,
-                    selection_code=code,
-                    odds=em.odds_btts[code],
-                    model_prob=btts_probs[code],
+    if "BTTS" not in EXPERIMENTAL_MARKETS:
+        p_btts_yes = float(pred.get("p_btts_yes", 0.0))
+        p_btts_no = float(pred.get("p_btts_no", max(0.0, 1.0 - p_btts_yes)))
+        btts_probs = {"KG Var": p_btts_yes, "KG Yok": p_btts_no}
+        for code in ("KG Var", "KG Yok"):
+            if code in em.odds_btts and btts_probs[code] > 0.0:
+                options.append(
+                    _make_selection(
+                        em,
+                        market="BTTS",
+                        selection_label=code,
+                        selection_code=code,
+                        odds=em.odds_btts[code],
+                        model_prob=btts_probs[code],
+                    )
                 )
-            )
 
     return options
 
@@ -973,6 +977,7 @@ def freeze_coupons(
 
     target.parent.mkdir(parents=True, exist_ok=True)
     if newly_appended:
+        newly_appended = seal_new_ledger_records(existing, newly_appended)
         with target.open("a", encoding="utf-8") as handle:
             for rec in newly_appended:
                 handle.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -1320,6 +1325,7 @@ def settle_coupons(
 
     target.parent.mkdir(parents=True, exist_ok=True)
     if newly_settled:
+        newly_settled = seal_new_ledger_records(existing_settled, newly_settled)
         with target.open("a", encoding="utf-8") as handle:
             for item in newly_settled:
                 handle.write(json.dumps(item, ensure_ascii=False) + "\n")

@@ -20,6 +20,7 @@ from engine.cli import main as cli_main
 from engine.config import DEFAULT_SEASON, LEAGUES, LeagueId
 from engine.coupons import (
     COUPON_DISCLAIMER,
+    EXPERIMENTAL_MARKETS,
     INITIAL_BANKROLL,
     UNIT_STAKE,
     CouponValidationError,
@@ -910,6 +911,81 @@ class IddaaAndCouponsTests(unittest.TestCase):
         with patch.dict(sys.modules, {"engine.scrapers.sources.iddaa_tr": fake_mod}):
             resolved = resolve_bulletin_iddaa_odds(bulletin, allow_network=False)
         self.assertIn("super-lig:2026-04-19:galatasaray-vs-fenerbahce", resolved)
+
+    def test_experimental_markets_excluded_from_generated_standard_and_ev_coupons(self) -> None:
+        self.assertEqual(EXPERIMENTAL_MARKETS, frozenset({"OU25", "BTTS"}))
+        now = datetime(2026, 4, 17, 7, 0, tzinfo=UTC)
+        k1 = "2026-04-18T16:00:00+00:00"
+        k2 = "2026-04-18T19:00:00+00:00"
+        k3 = "2026-04-19T16:30:00+00:00"
+
+        # OU25 ve BTTS kasıtlı olarak çok yüksek olasılık/EV'ye sahip olsa dahi yeni kuponlara giremez
+        m1 = _make_match(
+            match_id=11,
+            league_id="super_lig",
+            home_name="Galatasaray",
+            away_name="Fenerbahçe",
+            kickoff_iso=k1,
+            p_home=0.58,
+            p_draw=0.24,
+            p_away=0.18,
+            p_over25=0.88,
+            p_btts_yes=0.86,
+        )
+        m2 = _make_match(
+            match_id=12,
+            league_id="premier_league",
+            home_name="Arsenal",
+            away_name="Chelsea",
+            kickoff_iso=k2,
+            p_home=0.57,
+            p_draw=0.25,
+            p_away=0.18,
+            p_over25=0.85,
+            p_btts_yes=0.84,
+        )
+        m3 = _make_match(
+            match_id=13,
+            league_id="la_liga",
+            home_name="Real Madrid",
+            away_name="Barcelona",
+            kickoff_iso=k3,
+            p_home=0.56,
+            p_draw=0.24,
+            p_away=0.20,
+            p_over25=0.87,
+            p_btts_yes=0.85,
+        )
+        bulletin = _make_bulletin(
+            {"super_lig": [m1], "premier_league": [m2], "la_liga": [m3]}
+        )
+        odds_map = {}
+        for lg_id, h_name, a_name, kick in (
+            ("super_lig", "Galatasaray", "Fenerbahçe", k1),
+            ("premier_league", "Arsenal", "Chelsea", k2),
+            ("la_liga", "Real Madrid", "Barcelona", k3),
+        ):
+            entry = _make_iddaa_odds_entry(
+                league_id=lg_id,
+                home_team=h_name,
+                away_team=a_name,
+                kickoff_utc=kick,
+                mbs=2,
+                o1=1.90,
+            )
+            entry["odds_ou25"] = {"Üst": 2.40, "Alt": 1.60}
+            entry["odds_btts"] = {"KG Var": 2.35, "KG Yok": 1.62}
+            odds_map[canonical_match_key(lg_id, DEFAULT_SEASON, h_name, a_name, kick)] = entry
+
+        coupons = build_weekly_iddaa_coupons(bulletin, odds_map, now_utc=now)
+        by_type = {c["coupon_type"]: c for c in coupons}
+        self.assertEqual(set(by_type.keys()), {"model_3fold", "value_ev", "ht_ft_surprise"})
+        for ctype in ("model_3fold", "value_ev"):
+            for leg in by_type[ctype]["selections"]:
+                self.assertEqual(leg["market"], "1X2")
+                self.assertNotIn(leg["market"], EXPERIMENTAL_MARKETS)
+        for leg in by_type["ht_ft_surprise"]["selections"]:
+            self.assertEqual(leg["market"], "HT_FT")
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ from typing import Any
 from engine.calibration import resolve_calibration_state
 from engine.config import DEFAULT_SEASON, LEAGUES, PROJECT_ROOT, LeagueId
 from engine.coupons import (
+    EXPERIMENTAL_MARKETS,
     build_coupons_payload,
     build_weekly_iddaa_coupons,
     freeze_coupons,
@@ -33,6 +34,9 @@ from engine.runner import CycleResult
 logger = logging.getLogger(__name__)
 
 BULLETIN_CACHE_PATH: Path = PROJECT_ROOT / "engine" / "data" / "bulletin_cache.json"
+EXPERIMENTAL_BULLETIN_MARKETS: tuple[str, ...] = tuple(
+    m.lower() for m in ("OU25", "BTTS") if m in EXPERIMENTAL_MARKETS
+)
 
 # shortcut: Bellek önbelleği tek süreç içinde tutulur, çoklu worker/konteyner gerekirse Redis/Supabase kullan.
 _memory_cache: dict[str, Any] | None = None
@@ -128,6 +132,7 @@ def _ensure_league_predictions_upgraded(lg_dict: dict[str, Any]) -> None:
             and "p_home" in pred
         ):
             pred.setdefault("market_comparison", None)
+            pred.setdefault("shadow_no_injury", None)
             continue
         ta = match.get("team_analysis")
         ta_map = ta if isinstance(ta, Mapping) else {}
@@ -167,6 +172,7 @@ def _ensure_league_predictions_upgraded(lg_dict: dict[str, Any]) -> None:
             pred.setdefault("market_blended", False)
             pred.setdefault("market_blend_weight", 0.0)
         pred.setdefault("market_comparison", None)
+        pred.setdefault("shadow_no_injury", None)
 
 
 def _build_leagues_meta(leagues_payload: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -462,6 +468,11 @@ def build_bulletin_payload(
                             if pred.market_comparison is not None
                             else None
                         ),
+                        "shadow_no_injury": (
+                            dict(pred.shadow_no_injury)
+                            if pred.shadow_no_injury is not None
+                            else None
+                        ),
                     },
                     "team_analysis": {
                         "id": ta.id if ta.id is not None else resolved_mid,
@@ -564,6 +575,7 @@ def build_bulletin_payload(
         "total_matches": total_matches,
         "total_injuries": total_injuries,
         "total_played_matches": total_played_matches,
+        "experimental_markets": list(EXPERIMENTAL_BULLETIN_MARKETS),
         "leagues_meta": _build_leagues_meta(leagues_out),
         "calibration": calibration_dict,
         "track_record": existing_tr,
@@ -650,6 +662,8 @@ def load_bulletin_from_disk(*, cache_path: Path | None = None) -> dict[str, Any]
         )
     if not isinstance(raw.get("leagues_meta"), list):
         raw["leagues_meta"] = _build_leagues_meta(raw["leagues"])
+    if not isinstance(raw.get("experimental_markets"), list):
+        raw["experimental_markets"] = list(EXPERIMENTAL_BULLETIN_MARKETS)
     if not isinstance(raw.get("coupons"), dict):
         raw["coupons"] = build_coupons_payload([], [])
     if not isinstance(raw["coupons"].get("bankroll"), dict):
