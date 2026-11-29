@@ -856,6 +856,308 @@ class EspnAndPipelineHtEnrichmentTests(unittest.TestCase):
             tr = build_track_record([ledger_rec], s2)
             self.assertEqual(tr["ht_settled_count"], 1)
 
+    def test_iddaa_tr_to_market_comparison_bridge_ev_and_pure_model_invariants(self) -> None:
+        from engine.models.schemas import League, Prediction
+        from engine.predictors.poisson import DEFAULT_MARKET_BLEND_ALPHA
+        from engine.predictors.service import PredictionService
+        from engine.runner import run_full_cycle
+        from engine.scrapers.pipeline import LeaguePipelineResult, enrich_market_odds_with_iddaa
+        from engine.scrapers.sources import build_iddaa_odds_map
+        from engine.scrapers.sources.the_odds_api import devig_power, devig_two_way
+
+        self.assertEqual(DEFAULT_MARKET_BLEND_ALPHA, 0.0)
+        self.assertIn("market_comparison", Prediction._non_db_fields)
+
+        teams = [
+            Team(id=1, league_id=LeagueId.PREMIER_LEAGUE, name="Arsenal"),
+            Team(id=2, league_id=LeagueId.PREMIER_LEAGUE, name="Manchester City"),
+            Team(id=3, league_id=LeagueId.PREMIER_LEAGUE, name="Liverpool"),
+            Team(id=4, league_id=LeagueId.PREMIER_LEAGUE, name="Chelsea"),
+            Team(id=5, league_id=LeagueId.PREMIER_LEAGUE, name="Tottenham Hotspur"),
+            Team(id=6, league_id=LeagueId.PREMIER_LEAGUE, name="Brighton"),
+        ]
+
+        # Maç (3, 4): TheOddsAPI çoklu büro verisi MEVCUT + Iddaa-TR MEVCUT
+        # Maç (1, 2): TheOddsAPI EKSİK, yalnızca resmi Iddaa-TR MEVCUT
+        # Maç (5, 6): Yalnızca TheOddsAPI MEVCUT -> iddaa_odds içinde TheOddsAPI-Fallback üretilir,
+        #             enrich_market_odds_with_iddaa bu fallback kaydını market_odds içine geri beslememeli!
+        raw_odds_events = [
+            {
+                "id": "epl_liv_che",
+                "sport_key": "soccer_epl",
+                "commence_time": "2026-11-29T16:30:00Z",
+                "home_team": "Liverpool",
+                "away_team": "Chelsea",
+                "bookmakers": [
+                    {
+                        "key": "pinnacle",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Liverpool", "price": 1.95},
+                                    {"name": "Draw", "price": 3.70},
+                                    {"name": "Chelsea", "price": 3.90},
+                                ],
+                            },
+                            {
+                                "key": "totals",
+                                "outcomes": [
+                                    {"name": "Over", "point": 2.5, "price": 1.72},
+                                    {"name": "Under", "point": 2.5, "price": 2.18},
+                                ],
+                            },
+                        ],
+                    },
+                    {
+                        "key": "betfair_ex_eu",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Liverpool", "price": 2.00},
+                                    {"name": "Draw", "price": 3.75},
+                                    {"name": "Chelsea", "price": 4.00},
+                                ],
+                            },
+                            {
+                                "key": "totals",
+                                "outcomes": [
+                                    {"name": "Over", "point": 2.5, "price": 1.75},
+                                    {"name": "Under", "point": 2.5, "price": 2.20},
+                                ],
+                            },
+                        ],
+                    },
+                ],
+            },
+            {
+                "id": "epl_tot_bha",
+                "sport_key": "soccer_epl",
+                "commence_time": "2026-11-29T19:00:00Z",
+                "home_team": "Tottenham Hotspur",
+                "away_team": "Brighton",
+                "bookmakers": [
+                    {
+                        "key": "pinnacle",
+                        "markets": [
+                            {
+                                "key": "h2h",
+                                "outcomes": [
+                                    {"name": "Tottenham Hotspur", "price": 2.10},
+                                    {"name": "Draw", "price": 3.60},
+                                    {"name": "Brighton", "price": 3.40},
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+        ]
+        parsed_the_odds = parse_the_odds_events(raw_odds_events)
+        base_market_odds = build_market_odds_map(
+            teams,
+            odds_data=TheOddsLeagueData(
+                league_id=LeagueId.PREMIER_LEAGUE,
+                sport_key="soccer_epl",
+                matches=parsed_the_odds,
+            ),
+        )
+        orig_liv_che = dict(base_market_odds[(3, 4)])
+
+        iddaa_matches = [
+            IddaaMatchOdds(
+                league_id="premier_league",
+                home_team="Arsenal",
+                away_team="Manchester City",
+                kickoff_utc="2026-11-29T16:30:00+00:00",
+                mbs=1,
+                odds_source="Iddaa-TR",
+                odds_1x2={"1": 1.92, "X": 3.30, "2": 3.45},
+                odds_ou25={"Üst": 1.68, "Alt": 1.88},
+                odds_btts={"KG Var": 1.62, "KG Yok": 1.94},
+            ),
+            IddaaMatchOdds(
+                league_id="premier_league",
+                home_team="Liverpool",
+                away_team="Chelsea",
+                kickoff_utc="2026-11-29T16:30:00+00:00",
+                mbs=2,
+                odds_source="Iddaa-TR",
+                odds_1x2={"1": 1.78, "X": 3.40, "2": 3.60},
+                odds_ou25={"Üst": 1.58, "Alt": 1.96},
+                odds_btts={"KG Var": 1.55, "KG Yok": 2.02},
+            ),
+        ]
+        iddaa_map = build_iddaa_odds_map(
+            teams,
+            league_id=LeagueId.PREMIER_LEAGUE,
+            iddaa_matches=iddaa_matches,
+            market_odds=base_market_odds,
+        )
+        self.assertEqual(iddaa_map[(5, 6)]["odds_source"], "TheOddsAPI-Fallback")
+
+        enriched_market = enrich_market_odds_with_iddaa(base_market_odds, iddaa_map)
+
+        # 1) TheOddsAPI eksik olan (1, 2) Arsenal - Man City maçı Iddaa-TR Power de-vig ile dolmalı
+        ars_mc_mkt = enriched_market[(1, 2)]
+        exp_ph, exp_pd, exp_pa = devig_power((1.92, 3.30, 3.45))
+        exp_ou = devig_two_way(1.68, 1.88)
+        assert exp_ou is not None
+        self.assertEqual(ars_mc_mkt["odds_source"], "Iddaa-TR")
+        self.assertEqual(ars_mc_mkt["bookmaker_count"], 1)
+        self.assertEqual(ars_mc_mkt["mbs"], 1)
+        self.assertAlmostEqual(ars_mc_mkt["p_home"], exp_ph, places=5)
+        self.assertAlmostEqual(ars_mc_mkt["p_draw"], exp_pd, places=5)
+        self.assertAlmostEqual(ars_mc_mkt["p_away"], exp_pa, places=5)
+        self.assertAlmostEqual(ars_mc_mkt["p_over25"], exp_ou[0], places=5)
+        self.assertEqual(ars_mc_mkt["odds_home"], 1.92)
+        self.assertEqual(ars_mc_mkt["odds_btts_yes"], 1.62)
+
+        # 2) Hem TheOddsAPI hem Iddaa-TR olan (3, 4) maçında çoklu büro olasılıkları korunmalı, resmi oranlar eklenmeli
+        liv_che_mkt = enriched_market[(3, 4)]
+        self.assertEqual(liv_che_mkt["odds_source"], "TheOddsAPI+Iddaa-TR")
+        self.assertEqual(liv_che_mkt["bookmakers_count"], 2.0)
+        self.assertEqual(liv_che_mkt["p_home"], orig_liv_che["p_home"])
+        self.assertEqual(liv_che_mkt["p_draw"], orig_liv_che["p_draw"])
+        self.assertEqual(liv_che_mkt["p_away"], orig_liv_che["p_away"])
+        self.assertEqual(liv_che_mkt["p_over25"], orig_liv_che["p_over25"])
+        self.assertEqual(liv_che_mkt["mbs"], 2)
+        self.assertEqual(liv_che_mkt["odds_home"], 1.78)
+        self.assertEqual(liv_che_mkt["odds_draw"], 3.40)
+        self.assertEqual(liv_che_mkt["odds_away"], 3.60)
+        self.assertEqual(liv_che_mkt["odds_btts_no"], 2.02)
+
+        # 3) TheOddsAPI-Fallback olan (5, 6) maçı sadece TheOddsAPI olarak kalmalı (Iddaa-TR olarak işaretlenmemeli)
+        self.assertEqual(enriched_market[(5, 6)]["odds_source"], "TheOddsAPI")
+        self.assertNotIn("mbs", enriched_market[(5, 6)])
+
+        # 4) PredictionService EV hesabı + %100 saf model (market_blended=False) kontrolü
+        matches = [
+            Match(
+                id=10,
+                league_id=LeagueId.PREMIER_LEAGUE,
+                home_team_id=1,
+                away_team_id=3,
+                match_date=datetime(2026, 11, 15, 15, 0, tzinfo=UTC),
+                round=11,
+                status=MatchStatus.FINISHED,
+                home_score=2,
+                away_score=1,
+                ht_home_score=1,
+                ht_away_score=0,
+            ),
+            Match(
+                id=11,
+                league_id=LeagueId.PREMIER_LEAGUE,
+                home_team_id=4,
+                away_team_id=2,
+                match_date=datetime(2026, 11, 15, 17, 30, tzinfo=UTC),
+                round=11,
+                status=MatchStatus.FINISHED,
+                home_score=1,
+                away_score=2,
+                ht_home_score=0,
+                ht_away_score=1,
+            ),
+            Match(
+                id=101,
+                league_id=LeagueId.PREMIER_LEAGUE,
+                home_team_id=1,
+                away_team_id=2,
+                match_date=datetime(2026, 11, 29, 16, 30, tzinfo=UTC),
+                round=12,
+                status=MatchStatus.SCHEDULED,
+            ),
+            Match(
+                id=102,
+                league_id=LeagueId.PREMIER_LEAGUE,
+                home_team_id=3,
+                away_team_id=4,
+                match_date=datetime(2026, 11, 29, 16, 30, tzinfo=UTC),
+                round=12,
+                status=MatchStatus.SCHEDULED,
+            ),
+        ]
+        svc = PredictionService()
+        pure_no_mkt = svc.run(matches=matches, teams=teams, market_odds=None, persist=False)
+        with_mkt = svc.run(matches=matches, teams=teams, market_odds=enriched_market, persist=False)
+
+        by_id_pure = {p.match_id: p for p in pure_no_mkt.predictions}
+        by_id_mkt = {p.match_id: p for p in with_mkt.predictions}
+
+        for mid in (101, 102):
+            p0 = by_id_pure[mid]
+            pm = by_id_mkt[mid]
+            self.assertFalse(pm.market_blended)
+            self.assertEqual(pm.market_blend_weight, 0.0)
+            self.assertEqual(pm.p_home, p0.p_home)
+            self.assertEqual(pm.p_draw, p0.p_draw)
+            self.assertEqual(pm.p_away, p0.p_away)
+            self.assertEqual(pm.p_over25, p0.p_over25)
+            self.assertEqual(pm.p_under25, p0.p_under25)
+            self.assertEqual(pm.p_btts_yes, p0.p_btts_yes)
+            self.assertEqual(pm.p_btts_no, p0.p_btts_no)
+            self.assertEqual(
+                (pm.predicted_home_score, pm.predicted_away_score),
+                (p0.predicted_home_score, p0.predicted_away_score),
+            )
+            self.assertEqual(pm.ht_ft_prediction, p0.ht_ft_prediction)
+            self.assertNotIn("market_comparison", pm.to_db_payload())
+
+        mc_ars = by_id_mkt[101].market_comparison
+        assert mc_ars is not None
+        p_ars = by_id_mkt[101]
+        self.assertEqual(mc_ars.odds_source, "Iddaa-TR")
+        self.assertEqual(mc_ars.bookmaker_count, 1)
+        self.assertEqual(mc_ars.mbs, 1)
+        self.assertEqual(mc_ars.ev_home, round(p_ars.p_home * 1.92 - 1.0, 4))
+        self.assertEqual(mc_ars.ev_draw, round(p_ars.p_draw * 3.30 - 1.0, 4))
+        self.assertEqual(mc_ars.ev_away, round(p_ars.p_away * 3.45 - 1.0, 4))
+        self.assertEqual(mc_ars.ev_over25, round(p_ars.p_over25 * 1.68 - 1.0, 4))
+        self.assertEqual(mc_ars.ev_under25, round(p_ars.p_under25 * 1.88 - 1.0, 4))
+        self.assertEqual(mc_ars.ev_btts_yes, round(p_ars.p_btts_yes * 1.62 - 1.0, 4))
+        self.assertEqual(mc_ars.ev_btts_no, round(p_ars.p_btts_no * 1.94 - 1.0, 4))
+
+        mc_liv = by_id_mkt[102].market_comparison
+        assert mc_liv is not None
+        self.assertEqual(mc_liv.odds_source, "TheOddsAPI+Iddaa-TR")
+        self.assertEqual(mc_liv.bookmaker_count, 2)
+        self.assertEqual(mc_liv.mbs, 2)
+        self.assertEqual(mc_liv.odds_home, 1.78)
+
+        # 5) runner.run_full_cycle combined_ingestion.iddaa_odds aktarım doğrulaması
+        class _FakePipeline:
+            def run_league(self, lid: LeagueId, *, persist: bool = True) -> LeaguePipelineResult:
+                return LeaguePipelineResult(
+                    league=League(
+                        id=lid,
+                        name="Premier League",
+                        country="England",
+                        season="2026-2027",
+                    ),
+                    teams=teams,
+                    matches=matches,
+                    injuries=[],
+                    persisted=False,
+                    market_odds=enriched_market,
+                    iddaa_odds=iddaa_map,
+                    sources_used=["Transfermarkt", "Iddaa-TR"],
+                )
+
+            def close(self) -> None:
+                pass
+
+        cycle = run_full_cycle(
+            LeagueId.PREMIER_LEAGUE,
+            persist=False,
+            ingestion_pipeline=_FakePipeline(),  # type: ignore[arg-type]
+            prediction_service=svc,
+        )
+        self.assertEqual(cycle.status, "success")
+        self.assertEqual(cycle.ingestion.iddaa_odds[(1, 2)]["odds_source"], "Iddaa-TR")
+        self.assertEqual(len(cycle.ingestion.iddaa_odds), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

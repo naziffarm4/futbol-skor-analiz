@@ -4016,5 +4016,299 @@ void main() {
         );
       },
     );
+
+    testWidgets(
+      'Test 36: GÖREV-21 360x800 Resmi İddaa Oran Köprüsü, MBS/EV rozetleri ve HomeScreen Değerli (EV+) / Yüksek Netlik hızlı filtresi sıfır taşmayla çalışır',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        // 1. MarketComparisonModel tam İddaa JSON + eski (legacy) JSON geri uyumluluk sözleşmesi
+        final iddaaComp = MarketComparisonModel.fromJson(const <String, dynamic>{
+          'p_home': 0.48,
+          'p_draw': 0.27,
+          'p_away': 0.25,
+          'p_over25': 0.53,
+          'bookmaker_count': 6,
+          'edge_home': 0.06,
+          'edge_draw': -0.02,
+          'edge_away': -0.04,
+          'edge_over25': 0.05,
+          'odds_source': 'TheOddsAPI+Iddaa-TR',
+          'mbs': 1,
+          'odds_home': 1.92,
+          'odds_draw': 3.30,
+          'odds_away': 3.65,
+          'odds_over25': 1.78,
+          'odds_under25': 1.96,
+          'odds_btts_yes': 1.72,
+          'odds_btts_no': 2.02,
+          'ev_home': 0.124,
+          'ev_draw': -0.052,
+          'ev_away': -0.110,
+          'ev_over25': 0.082,
+          'ev_under25': -0.095,
+          'ev_btts_yes': 0.064,
+          'ev_btts_no': -0.088,
+        });
+        expect(iddaaComp.hasIddaaOdds, isTrue);
+        expect(iddaaComp.oddsSource, 'TheOddsAPI+Iddaa-TR');
+        expect(iddaaComp.mbs, 1);
+        expect(iddaaComp.oddsHome, closeTo(1.92, 1e-9));
+        expect(iddaaComp.oddsDraw, closeTo(3.30, 1e-9));
+        expect(iddaaComp.oddsAway, closeTo(3.65, 1e-9));
+        expect(iddaaComp.oddsOver25, closeTo(1.78, 1e-9));
+        expect(iddaaComp.oddsUnder25, closeTo(1.96, 1e-9));
+        expect(iddaaComp.oddsBttsYes, closeTo(1.72, 1e-9));
+        expect(iddaaComp.oddsBttsNo, closeTo(2.02, 1e-9));
+        expect(iddaaComp.bestPositiveEv, closeTo(0.124, 1e-9));
+        expect(iddaaComp.bestValueSummary, 'MS 1 • %+12.4 EV');
+
+        final legacyComp = MarketComparisonModel.fromJson(
+          const <String, dynamic>{
+            'p_home': 0.45,
+            'p_draw': 0.28,
+            'p_away': 0.27,
+            'bookmaker_count': 4,
+          },
+        );
+        expect(legacyComp.hasIddaaOdds, isFalse);
+        expect(legacyComp.oddsSource, isNull);
+        expect(legacyComp.mbs, isNull);
+        expect(legacyComp.bestPositiveEv, isNull);
+        expect(legacyComp.bestValueSummary, isNull);
+
+        // 2. HomeScreen: Değer +%12 rozeti ve Tümü / Değerli (EV+) / Yüksek Netlik filtreleri
+        final payload =
+            jsonDecode(_buildCiFallbackBulletinJson()) as Map<String, dynamic>;
+        final leagues = payload['leagues'] as List<dynamic>;
+        final superLig = leagues.first as Map<String, dynamic>;
+        superLig['matches_count'] = 2;
+        superLig['matches'] = <Map<String, dynamic>>[
+          <String, dynamic>{
+            'id': 2101,
+            'league_id': 'super_lig',
+            'round': 14,
+            'match_date': '2026-11-29T17:00:00Z',
+            'status': 'SCHEDULED',
+            'home_team': const <String, dynamic>{
+              'id': 1,
+              'name': 'Galatasaray',
+              'short_name': 'GS',
+            },
+            'away_team': const <String, dynamic>{
+              'id': 2,
+              'name': 'Fenerbahçe',
+              'short_name': 'FB',
+            },
+            'prediction': const <String, dynamic>{
+              'id': 2101,
+              'match_id': 2101,
+              'predicted_ht_home_score': 1,
+              'predicted_ht_away_score': 0,
+              'predicted_home_score': 2,
+              'predicted_away_score': 1,
+              'ht_ft_prediction': '1/1',
+              'p_home': 0.585,
+              'p_draw': 0.240,
+              'p_away': 0.175,
+              'p_over25': 0.608,
+              'p_under25': 0.392,
+              'p_btts_yes': 0.619,
+              'p_btts_no': 0.381,
+              'confidence_rate': 0.54,
+              'top_scores_json': <Map<String, dynamic>>[
+                <String, dynamic>{'score': '2-1', 'prob': 0.148},
+                <String, dynamic>{'score': '1-0', 'prob': 0.119},
+                <String, dynamic>{'score': '2-0', 'prob': 0.104},
+              ],
+              'market_comparison': <String, dynamic>{
+                'p_home': 0.48,
+                'p_draw': 0.27,
+                'p_away': 0.25,
+                'p_over25': 0.53,
+                'bookmaker_count': 6,
+                'edge_home': 0.105,
+                'edge_draw': -0.03,
+                'edge_away': -0.075,
+                'edge_over25': 0.078,
+                'odds_source': 'TheOddsAPI+Iddaa-TR',
+                'mbs': 1,
+                'odds_home': 1.92,
+                'odds_draw': 3.30,
+                'odds_away': 3.65,
+                'odds_over25': 1.78,
+                'odds_under25': 1.96,
+                'odds_btts_yes': 1.72,
+                'odds_btts_no': 2.02,
+                'ev_home': 0.124,
+                'ev_draw': -0.208,
+                'ev_away': -0.361,
+                'ev_over25': 0.082,
+                'ev_under25': -0.232,
+                'ev_btts_yes': 0.064,
+                'ev_btts_no': -0.230,
+              },
+            },
+            'team_analysis': const <String, dynamic>{
+              'id': 2101,
+              'match_id': 2101,
+              'match_overview_text': 'Ev sahibi hücum üstünlüğü.',
+              'ht_ft_reasoning_text': 'İlk yarı baskısı 1/1 destekliyor.',
+              'home_analysis_text': 'Set hücumu güçlü.',
+              'away_analysis_text': 'Geçiş arıyor.',
+              'home_offense_rating': 76.0,
+              'home_defense_rating': 70.0,
+              'away_offense_rating': 71.0,
+              'away_defense_rating': 67.0,
+            },
+            'home_injuries': const <dynamic>[],
+            'away_injuries': const <dynamic>[],
+          },
+          <String, dynamic>{
+            'id': 2102,
+            'league_id': 'super_lig',
+            'round': 14,
+            'match_date': '2026-11-29T20:00:00Z',
+            'status': 'SCHEDULED',
+            'home_team': const <String, dynamic>{
+              'id': 3,
+              'name': 'Beşiktaş',
+              'short_name': 'BJK',
+            },
+            'away_team': const <String, dynamic>{
+              'id': 4,
+              'name': 'Trabzonspor',
+              'short_name': 'TS',
+            },
+            'prediction': const <String, dynamic>{
+              'id': 2102,
+              'match_id': 2102,
+              'predicted_ht_home_score': 0,
+              'predicted_ht_away_score': 0,
+              'predicted_home_score': 1,
+              'predicted_away_score': 1,
+              'ht_ft_prediction': 'X/X',
+              'p_home': 0.36,
+              'p_draw': 0.34,
+              'p_away': 0.30,
+              'confidence_rate': 0.48,
+              'top_scores_json': <Map<String, dynamic>>[
+                <String, dynamic>{'score': '1-1', 'prob': 0.132},
+                <String, dynamic>{'score': '1-0', 'prob': 0.108},
+                <String, dynamic>{'score': '0-0', 'prob': 0.095},
+              ],
+              'market_comparison': <String, dynamic>{
+                'p_home': 0.37,
+                'p_draw': 0.33,
+                'p_away': 0.30,
+                'bookmaker_count': 4,
+              },
+            },
+            'team_analysis': const <String, dynamic>{
+              'id': 2102,
+              'match_id': 2102,
+              'match_overview_text': 'Dengeli mücadele.',
+              'ht_ft_reasoning_text': 'Kontrollü ilk yarı.',
+              'home_analysis_text': 'Orta saha dengeli.',
+              'away_analysis_text': 'Savunma kompakt.',
+              'home_offense_rating': 68.0,
+              'home_defense_rating': 66.0,
+              'away_offense_rating': 67.0,
+              'away_defense_rating': 66.0,
+            },
+            'home_injuries': const <dynamic>[],
+            'away_injuries': const <dynamic>[],
+          },
+        ];
+
+        final service = _createSuccessService(utf8.encode(jsonEncode(payload)));
+        await tester.pumpWidget(FutbolBulteniApp(service: service));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(find.text('Galatasaray'), findsOneWidget);
+        expect(find.text('Değer +%12'), findsOneWidget);
+
+        // 'Değerli (EV+)' filtresi yalnızca pozitif EV >= %5 olan maçı bırakır
+        await tester.tap(find.text('Değerli (EV+)'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Galatasaray'), findsOneWidget);
+        expect(find.text('Beşiktaş'), findsNothing);
+
+        // 'Tümü' filtresi tüm maçları geri getirir
+        await tester.tap(find.text('Tümü'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Galatasaray'), findsOneWidget);
+        await tester.drag(find.byType(ListView), const Offset(0, -260));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Beşiktaş'), findsOneWidget);
+
+        // 'Yüksek Netlik' filtresinde eşleşen maç olmadığında boş durum + 'Tümünü Göster' sıfırlaması çalışır
+        await tester.tap(find.text('Yüksek Netlik'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Galatasaray'), findsNothing);
+        expect(find.text('Tümünü Göster'), findsOneWidget);
+
+        await tester.tap(find.text('Tümünü Göster'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Galatasaray'), findsOneWidget);
+
+        // 3. MatchDetailScreen: Resmi İddaa Oranları, MBS 1, 1X2 / 2.5 Üst / KG Var oranları ve +EV rozetleri 360x800'de taşmasız
+        final card2101 = find.byKey(const ValueKey('match_card_2101'));
+        await tester.ensureVisible(card2101);
+        await tester.pumpAndSettle();
+        await tester.tap(card2101);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.byType(MatchDetailScreen), findsOneWidget);
+
+        final iddaaSection = find.byKey(const ValueKey('iddaa_odds_section'));
+        await tester.ensureVisible(iddaaSection);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        expect(find.text('Resmi İddaa Oranları'), findsOneWidget);
+        expect(find.text('TheOddsAPI+Iddaa-TR'), findsOneWidget);
+        expect(find.text('MBS 1'), findsOneWidget);
+        expect(find.text('1.92'), findsOneWidget);
+        expect(find.text('3.30'), findsOneWidget);
+        expect(find.text('3.65'), findsOneWidget);
+        expect(
+          find.descendant(of: iddaaSection, matching: find.text('2.5 Üst')),
+          findsOneWidget,
+        );
+        expect(find.text('1.78'), findsOneWidget);
+        expect(
+          find.descendant(of: iddaaSection, matching: find.text('2.5 Alt')),
+          findsOneWidget,
+        );
+        expect(find.text('1.96'), findsOneWidget);
+        expect(
+          find.descendant(of: iddaaSection, matching: find.text('KG Var')),
+          findsOneWidget,
+        );
+        expect(find.text('1.72'), findsOneWidget);
+        expect(
+          find.descendant(of: iddaaSection, matching: find.text('KG Yok')),
+          findsOneWidget,
+        );
+        expect(find.text('2.02'), findsOneWidget);
+        expect(find.text('+%12.4 EV'), findsOneWidget);
+        expect(find.text('+%8.2 EV'), findsOneWidget);
+        expect(find.text('+%6.4 EV'), findsOneWidget);
+        expect(find.byKey(const ValueKey('term_badge_MBS')), findsOneWidget);
+        expect(find.byKey(const ValueKey('term_badge_EV')), findsOneWidget);
+      },
+    );
   });
 }

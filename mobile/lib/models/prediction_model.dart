@@ -103,6 +103,22 @@ class MarketComparisonModel {
   final double edgeDraw;
   final double edgeAway;
   final double? edgeOver25;
+  final String? oddsSource;
+  final int? mbs;
+  final double? oddsHome;
+  final double? oddsDraw;
+  final double? oddsAway;
+  final double? oddsOver25;
+  final double? oddsUnder25;
+  final double? oddsBttsYes;
+  final double? oddsBttsNo;
+  final double? evHome;
+  final double? evDraw;
+  final double? evAway;
+  final double? evOver25;
+  final double? evUnder25;
+  final double? evBttsYes;
+  final double? evBttsNo;
 
   const MarketComparisonModel({
     required this.pHome,
@@ -114,7 +130,56 @@ class MarketComparisonModel {
     required this.edgeDraw,
     required this.edgeAway,
     this.edgeOver25,
+    this.oddsSource,
+    this.mbs,
+    this.oddsHome,
+    this.oddsDraw,
+    this.oddsAway,
+    this.oddsOver25,
+    this.oddsUnder25,
+    this.oddsBttsYes,
+    this.oddsBttsNo,
+    this.evHome,
+    this.evDraw,
+    this.evAway,
+    this.evOver25,
+    this.evUnder25,
+    this.evBttsYes,
+    this.evBttsNo,
   });
+
+  bool get hasIddaaOdds =>
+      oddsHome != null && oddsDraw != null && oddsAway != null;
+
+  List<(String, double?)> get _evCandidates => <(String, double?)>[
+        ('MS 1', evHome),
+        ('MS X', evDraw),
+        ('MS 2', evAway),
+        ('2.5 Üst', evOver25),
+        ('2.5 Alt', evUnder25),
+        ('KG Var', evBttsYes),
+        ('KG Yok', evBttsNo),
+      ];
+
+  (String, double)? get _bestPositiveEvEntry {
+    (String, double)? best;
+    for (final (label, ev) in _evCandidates) {
+      if (ev != null && !ev.isNaN && !ev.isInfinite && ev > 0.0) {
+        if (best == null || ev > best.$2) {
+          best = (label, ev);
+        }
+      }
+    }
+    return best;
+  }
+
+  double? get bestPositiveEv => _bestPositiveEvEntry?.$2;
+
+  String? get bestValueSummary {
+    final best = _bestPositiveEvEntry;
+    if (best == null || best.$2 < 0.05) return null;
+    return '${best.$1} • %+${(best.$2 * 100).toStringAsFixed(1)} EV';
+  }
 
   String get pHomeText => PredictionModel.formatPercent1(pHome);
   String get pDrawText => PredictionModel.formatPercent1(pDraw);
@@ -149,6 +214,26 @@ class MarketComparisonModel {
     final v = raw.toDouble();
     if (v.isNaN || v.isInfinite) return null;
     return v.abs() > 1.0 ? v / 100.0 : v;
+  }
+
+  static int? _parseOptionalPositiveInt(dynamic raw) {
+    if (raw is! num) return null;
+    final v = raw.toInt();
+    return v > 0 ? v : null;
+  }
+
+  static double? _parseOptionalDecimalOdds(dynamic raw) {
+    if (raw is! num) return null;
+    final v = raw.toDouble();
+    if (v.isNaN || v.isInfinite || v <= 1.0) return null;
+    return v;
+  }
+
+  static double? _parseOptionalEv(dynamic raw) {
+    if (raw is! num) return null;
+    final v = raw.toDouble();
+    if (v.isNaN || v.isInfinite) return null;
+    return v;
   }
 
   static MarketComparisonModel? tryParse(
@@ -217,6 +302,11 @@ class MarketComparisonModel {
             ? modelPOver25 - pOver25
             : null);
 
+    final rawOddsSource = json['odds_source']?.toString().trim();
+    final oddsSource = (rawOddsSource != null && rawOddsSource.isNotEmpty)
+        ? rawOddsSource
+        : null;
+
     return MarketComparisonModel(
       pHome: pHome,
       pDraw: pDraw,
@@ -228,6 +318,22 @@ class MarketComparisonModel {
       edgeDraw: edgeDraw,
       edgeAway: edgeAway,
       edgeOver25: edgeOver25,
+      oddsSource: oddsSource,
+      mbs: _parseOptionalPositiveInt(json['mbs']),
+      oddsHome: _parseOptionalDecimalOdds(json['odds_home']),
+      oddsDraw: _parseOptionalDecimalOdds(json['odds_draw']),
+      oddsAway: _parseOptionalDecimalOdds(json['odds_away']),
+      oddsOver25: _parseOptionalDecimalOdds(json['odds_over25']),
+      oddsUnder25: _parseOptionalDecimalOdds(json['odds_under25']),
+      oddsBttsYes: _parseOptionalDecimalOdds(json['odds_btts_yes']),
+      oddsBttsNo: _parseOptionalDecimalOdds(json['odds_btts_no']),
+      evHome: _parseOptionalEv(json['ev_home']),
+      evDraw: _parseOptionalEv(json['ev_draw']),
+      evAway: _parseOptionalEv(json['ev_away']),
+      evOver25: _parseOptionalEv(json['ev_over25']),
+      evUnder25: _parseOptionalEv(json['ev_under25']),
+      evBttsYes: _parseOptionalEv(json['ev_btts_yes']),
+      evBttsNo: _parseOptionalEv(json['ev_btts_no']),
     );
   }
 }

@@ -41,6 +41,7 @@ from engine.predictors.ratings import (
     offense_ratio_to_rating,
 )
 from engine.scrapers.fixtures import select_next_round
+from engine.scrapers.sources.the_odds_api import devig_power, devig_two_way
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +88,18 @@ def _norm_team_name(raw: str) -> str:
     return _NON_ALNUM_RE.sub(" ", ascii_only).strip()
 
 
+def _opt_odd_from_map(probs: Mapping[str, Any], key: str) -> float | None:
+    val = probs.get(key)
+    if val is None or isinstance(val, bool):
+        return None
+    fv = float(val)
+    return round(fv, 4) if math.isfinite(fv) and fv > 1.0 else None
+
+
+def _calc_ev(prob: float, odd: float | None) -> float | None:
+    return round(prob * odd - 1.0, 4) if odd is not None else None
+
+
 def _coerce_market_probs_entry(raw_entry: Any) -> dict[str, Any] | None:
     if raw_entry is None:
         return None
@@ -113,23 +126,64 @@ def _coerce_market_probs_entry(raw_entry: Any) -> dict[str, Any] | None:
                 return fval
         return None
 
+    def _read_odd(*keys: str) -> float | None:
+        fval = _read(*keys)
+        return round(fval, 4) if fval is not None and fval > 1.0 else None
+
+    def _read_nested_odd(dict_key: str, *subkeys: str) -> float | None:
+        nested = (
+            raw_entry.get(dict_key)
+            if isinstance(raw_entry, Mapping)
+            else getattr(raw_entry, dict_key, None)
+        )
+        if not isinstance(nested, Mapping):
+            return None
+        for sk in subkeys:
+            val = nested.get(sk)
+            if val is None or isinstance(val, bool):
+                continue
+            try:
+                fval = float(val)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(fval) and fval > 1.0:
+                return round(fval, 4)
+        return None
+
+    oh = _read_odd("odds_home", "odd_home", "home_odd", "ms1", "ms_1") or _read_nested_odd(
+        "odds_1x2", "1"
+    )
+    od = _read_odd("odds_draw", "odd_draw", "draw_odd", "msx", "ms_x") or _read_nested_odd(
+        "odds_1x2", "X", "0"
+    )
+    oa = _read_odd("odds_away", "odd_away", "away_odd", "ms2", "ms_2") or _read_nested_odd(
+        "odds_1x2", "2"
+    )
+    oo = _read_odd("odds_over25", "odd_over25", "over25_odd") or _read_nested_odd(
+        "odds_ou25", "Üst", "Over"
+    )
+    ou = _read_odd("odds_under25", "odd_under25", "under25_odd") or _read_nested_odd(
+        "odds_ou25", "Alt", "Under"
+    )
+    oby = _read_odd("odds_btts_yes", "odd_btts_yes", "btts_yes_odd", "kg_var") or _read_nested_odd(
+        "odds_btts", "KG Var", "Var", "Yes"
+    )
+    obn = _read_odd("odds_btts_no", "odd_btts_no", "btts_no_odd", "kg_yok") or _read_nested_odd(
+        "odds_btts", "KG Yok", "Yok", "No"
+    )
+
     ph = _read("p_home", "home_prob", "prob_home")
     pd = _read("p_draw", "draw_prob", "prob_draw")
     pa = _read("p_away", "away_prob", "prob_away")
     if ph is None or pd is None or pa is None:
-        oh = _read("home_odd", "odd_home", "odds_home")
-        od = _read("draw_odd", "odd_draw", "odds_draw")
-        oa = _read("away_odd", "odd_away", "odds_away")
-        if oh is not None and od is not None and oa is not None and oh > 1.0 and od > 1.0 and oa > 1.0:
-            ih, id_, ia = 1.0 / oh, 1.0 / od, 1.0 / oa
-            tot = ih + id_ + ia
-            ph, pd, pa = ih / tot, id_ / tot, ia / tot
+        if oh is not None and od is not None and oa is not None:
+            ph, pd, pa = devig_power((oh, od, oa))
     if ph is None or pd is None or pa is None or ph <= 0.0 or pd <= 0.0 or pa <= 0.0:
         return None
 
     s = ph + pd + pa
     bm_raw = _read("bookmaker_count", "bookmakers_count")
-    bm_count = max(0, int(round(bm_raw))) if bm_raw is not None else 0
+    bm_count = max(0, int(round(bm_raw))) if bm_raw is not None else (1 if oh is not None else 0)
     out: dict[str, Any] = {
         "p_home": ph / s,
         "p_draw": pd / s,
@@ -137,17 +191,40 @@ def _coerce_market_probs_entry(raw_entry: Any) -> dict[str, Any] | None:
         "bookmaker_count": bm_count,
     }
     po25 = _read("p_over25", "over_25_prob", "over25_prob", "p_over_2_5")
-    if po25 is None:
-        oo = _read("over25_odd", "odd_over25")
-        ou = _read("under25_odd", "odd_under25")
-        if oo is not None and ou is not None and oo > 1.0 and ou > 1.0:
-            po25 = (1.0 / oo) / ((1.0 / oo) + (1.0 / ou))
+    if po25 is None and oo is not None and ou is not None:
+        ou_probs = devig_two_way(oo, ou)
+        if ou_probs is not None:
+            po25 = ou_probs[0]
     if po25 is not None and 0.0 < po25 < 1.0:
         out["p_over25"] = po25
         out["p_under25"] = 1.0 - po25
     pbtts = _read("p_btts_yes", "btts_yes_prob")
     if pbtts is not None and 0.0 < pbtts < 1.0:
         out["p_btts_yes"] = pbtts
+
+    for src_k in ("odds_source", "source"):
+        raw_src = raw_entry.get(src_k) if isinstance(raw_entry, Mapping) else getattr(raw_entry, src_k, None)
+        if isinstance(raw_src, str) and raw_src.strip():
+            out["odds_source"] = raw_src.strip()
+            break
+
+    mbs_raw = _read("mbs")
+    if mbs_raw is not None:
+        mbs_int = int(round(mbs_raw))
+        if 1 <= mbs_int <= 5:
+            out["mbs"] = mbs_int
+
+    for odd_key, odd_val in (
+        ("odds_home", oh),
+        ("odds_draw", od),
+        ("odds_away", oa),
+        ("odds_over25", oo),
+        ("odds_under25", ou),
+        ("odds_btts_yes", oby),
+        ("odds_btts_no", obn),
+    ):
+        if odd_val is not None:
+            out[odd_key] = odd_val
     return out
 
 
@@ -469,6 +546,25 @@ class PredictionService:
                     raw_m_o25 = match_market_probs.get("p_over25")
                     m_po25 = round(float(raw_m_o25), 4) if raw_m_o25 is not None else None
                     bm_count = max(0, int(match_market_probs.get("bookmaker_count", 0)))
+
+                    o_home = _opt_odd_from_map(match_market_probs, "odds_home")
+                    o_draw = _opt_odd_from_map(match_market_probs, "odds_draw")
+                    o_away = _opt_odd_from_map(match_market_probs, "odds_away")
+                    o_over25 = _opt_odd_from_map(match_market_probs, "odds_over25")
+                    o_under25 = _opt_odd_from_map(match_market_probs, "odds_under25")
+                    o_btts_y = _opt_odd_from_map(match_market_probs, "odds_btts_yes")
+                    o_btts_n = _opt_odd_from_map(match_market_probs, "odds_btts_no")
+                    raw_src = match_market_probs.get("odds_source")
+                    odds_src = str(raw_src).strip() if isinstance(raw_src, str) and raw_src.strip() else None
+                    raw_mbs = match_market_probs.get("mbs")
+                    mbs_val = (
+                        int(raw_mbs)
+                        if isinstance(raw_mbs, int)
+                        and not isinstance(raw_mbs, bool)
+                        and 1 <= raw_mbs <= 5
+                        else None
+                    )
+
                     market_comp = MarketComparison(
                         p_home=m_ph,
                         p_draw=m_pd,
@@ -483,6 +579,22 @@ class PredictionService:
                             if m_po25 is not None
                             else None
                         ),
+                        odds_source=odds_src,
+                        mbs=mbs_val,
+                        odds_home=o_home,
+                        odds_draw=o_draw,
+                        odds_away=o_away,
+                        odds_over25=o_over25,
+                        odds_under25=o_under25,
+                        odds_btts_yes=o_btts_y,
+                        odds_btts_no=o_btts_n,
+                        ev_home=_calc_ev(poisson_res.home_win_prob, o_home),
+                        ev_draw=_calc_ev(poisson_res.draw_prob, o_draw),
+                        ev_away=_calc_ev(poisson_res.away_win_prob, o_away),
+                        ev_over25=_calc_ev(poisson_res.over_25_prob, o_over25),
+                        ev_under25=_calc_ev(poisson_res.under_25_prob, o_under25),
+                        ev_btts_yes=_calc_ev(poisson_res.btts_yes_prob, o_btts_y),
+                        ev_btts_no=_calc_ev(poisson_res.btts_no_prob, o_btts_n),
                     )
 
                 texts = generate_match_analysis_texts(

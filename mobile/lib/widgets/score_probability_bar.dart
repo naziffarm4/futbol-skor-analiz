@@ -676,7 +676,331 @@ class MarketComparisonCard extends StatelessWidget {
                 ),
               ),
             ],
+            if (comparison.hasIddaaOdds) ...[
+              const SizedBox(height: 12),
+              const Divider(height: 1),
+              const SizedBox(height: 10),
+              _IddaaOfficialOddsSection(comparison: comparison),
+            ],
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _IddaaOfficialOddsSection extends StatelessWidget {
+  final MarketComparisonModel comparison;
+
+  const _IddaaOfficialOddsSection({required this.comparison});
+
+  static String _formatPositiveEv(double ev) =>
+      '+%${(ev * 100).toStringAsFixed(1)} EV';
+
+  @override
+  Widget build(BuildContext context) {
+    final secondaryMarkets = <(String, double, double?)>[
+      if (comparison.oddsOver25 != null)
+        ('2.5 Üst', comparison.oddsOver25!, comparison.evOver25),
+      if (comparison.oddsUnder25 != null)
+        ('2.5 Alt', comparison.oddsUnder25!, comparison.evUnder25),
+      if (comparison.oddsBttsYes != null)
+        ('KG Var', comparison.oddsBttsYes!, comparison.evBttsYes),
+      if (comparison.oddsBttsNo != null)
+        ('KG Yok', comparison.oddsBttsNo!, comparison.evBttsNo),
+    ];
+
+    return Column(
+      key: const ValueKey('iddaa_odds_section'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            const Text(
+              'Resmi İddaa Oranları',
+              style: TextStyle(
+                color: AppColors.textPrimary,
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            if (comparison.oddsSource != null &&
+                comparison.oddsSource!.isNotEmpty)
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: AppColors.neonBlue.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: AppColors.neonBlue.withValues(alpha: 0.42),
+                  ),
+                ),
+                child: Text(
+                  comparison.oddsSource!,
+                  style: const TextStyle(
+                    color: AppColors.neonBlue,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+            if (comparison.mbs != null)
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.neonOrange.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: AppColors.neonOrange.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: Text(
+                      'MBS ${comparison.mbs}',
+                      style: const TextStyle(
+                        color: AppColors.neonOrange,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  InfoBadgeButton(
+                    key: const ValueKey('term_badge_MBS'),
+                    code: 'MBS',
+                    iconSize: 13,
+                  ),
+                ],
+              ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'EV',
+                  style: TextStyle(
+                    color: AppColors.textSecondary,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                InfoBadgeButton(
+                  key: const ValueKey('term_badge_EV'),
+                  code: 'EV',
+                  iconSize: 13,
+                ),
+              ],
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: _Iddaa1X2OddCell(
+                label: 'MS 1',
+                odds: comparison.oddsHome!,
+                ev: comparison.evHome,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: _Iddaa1X2OddCell(
+                label: 'MS X',
+                odds: comparison.oddsDraw!,
+                ev: comparison.evDraw,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: _Iddaa1X2OddCell(
+                label: 'MS 2',
+                odds: comparison.oddsAway!,
+                ev: comparison.evAway,
+              ),
+            ),
+          ],
+        ),
+        if (secondaryMarkets.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final (label, odds, ev) in secondaryMarkets)
+                _IddaaSecondaryOddTile(
+                  label: label,
+                  odds: odds,
+                  ev: ev,
+                ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _Iddaa1X2OddCell extends StatelessWidget {
+  final String label;
+  final double odds;
+  final double? ev;
+
+  const _Iddaa1X2OddCell({
+    required this.label,
+    required this.odds,
+    this.ev,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final hasPosEv = ev != null && ev! > 0.0;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+      decoration: BoxDecoration(
+        color: hasPosEv
+            ? AppColors.neonGreen.withValues(alpha: 0.08)
+            : AppColors.cardElevated.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: hasPosEv
+              ? AppColors.neonGreen.withValues(alpha: 0.45)
+              : AppColors.border,
+        ),
+      ),
+      child: Column(
+        children: [
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              label,
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(height: 3),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              odds.toStringAsFixed(2),
+              style: TextStyle(
+                color: hasPosEv ? AppColors.neonGreen : AppColors.textPrimary,
+                fontSize: 14,
+                fontWeight: FontWeight.w900,
+              ),
+            ),
+          ),
+          if (hasPosEv) ...[
+            const SizedBox(height: 4),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: _PositiveEvPill(
+                text: _IddaaOfficialOddsSection._formatPositiveEv(ev!),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _IddaaSecondaryOddTile extends StatelessWidget {
+  final String label;
+  final double odds;
+  final double? ev;
+
+  const _IddaaSecondaryOddTile({
+    required this.label,
+    required this.odds,
+    this.ev,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final hasPosEv = ev != null && ev! > 0.0;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 280),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: hasPosEv
+              ? AppColors.neonGreen.withValues(alpha: 0.08)
+              : AppColors.cardElevated.withValues(alpha: 0.65),
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: hasPosEv
+                ? AppColors.neonGreen.withValues(alpha: 0.45)
+                : AppColors.border,
+          ),
+        ),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                label,
+                style: const TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(width: 5),
+              Text(
+                odds.toStringAsFixed(2),
+                style: TextStyle(
+                  color: hasPosEv ? AppColors.neonGreen : AppColors.textPrimary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              if (hasPosEv) ...[
+                const SizedBox(width: 5),
+                _PositiveEvPill(
+                  text: _IddaaOfficialOddsSection._formatPositiveEv(ev!),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PositiveEvPill extends StatelessWidget {
+  final String text;
+
+  const _PositiveEvPill({required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: AppColors.neonGreen.withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(
+          color: AppColors.neonGreen.withValues(alpha: 0.48),
+        ),
+      ),
+      child: Text(
+        text,
+        style: const TextStyle(
+          color: AppColors.neonGreen,
+          fontSize: 10,
+          fontWeight: FontWeight.w800,
         ),
       ),
     );

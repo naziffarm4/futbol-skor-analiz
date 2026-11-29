@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
@@ -64,6 +65,7 @@ from engine.scrapers.sources import (
     make_source_diagnostic,
 )
 from engine.scrapers.sources.espn import parse_espn_scoreboard_json
+from engine.scrapers.sources.the_odds_api import devig_power, devig_two_way
 
 logger = logging.getLogger(__name__)
 
@@ -173,6 +175,157 @@ def _parse_flexible_datetime(raw: str, *, fallback_date: date | None = None) -> 
     return datetime(d.year, d.month, d.day, 17, 0, tzinfo=UTC)
 
 
+def _extract_valid_odd(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        fv = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(fv) or fv <= 1.0:
+        return None
+    return round(fv, 4)
+
+
+def enrich_market_odds_with_iddaa(
+    market_odds: Mapping[tuple[int, int], Mapping[str, Any]] | None,
+    iddaa_odds: Mapping[tuple[int, int], Mapping[str, Any] | IddaaMatchOdds] | None,
+) -> dict[tuple[int, int], dict[str, Any]]:
+    """Resmi Iddaa-TR oranlarını marjsız piyasa haritasıyla (market_odds) birleştirir."""
+    out: dict[tuple[int, int], dict[str, Any]] = {}
+    if market_odds:
+        for pair, raw_m in market_odds.items():
+            entry = dict(raw_m)
+            if not entry.get("odds_source"):
+                entry["odds_source"] = "TheOddsAPI"
+            out[pair] = entry
+
+    if not iddaa_odds:
+        return out
+
+    for pair, raw_i in iddaa_odds.items():
+        src = (
+            raw_i.get("odds_source")
+            if isinstance(raw_i, Mapping)
+            else getattr(raw_i, "odds_source", None)
+        )
+        if src != IDDAA_TR_SOURCE_NAME:
+            continue
+
+        d_1x2 = (
+            raw_i.get("odds_1x2")
+            if isinstance(raw_i, Mapping)
+            else getattr(raw_i, "odds_1x2", None)
+        )
+        d_ou25 = (
+            raw_i.get("odds_ou25")
+            if isinstance(raw_i, Mapping)
+            else getattr(raw_i, "odds_ou25", None)
+        )
+        d_btts = (
+            raw_i.get("odds_btts")
+            if isinstance(raw_i, Mapping)
+            else getattr(raw_i, "odds_btts", None)
+        )
+        raw_mbs = (
+            raw_i.get("mbs")
+            if isinstance(raw_i, Mapping)
+            else getattr(raw_i, "mbs", None)
+        )
+        mbs_val: int | None = None
+        if raw_mbs is not None and not isinstance(raw_mbs, bool):
+            try:
+                mbs_val = min(5, max(1, int(raw_mbs)))
+            except (TypeError, ValueError):
+                mbs_val = None
+
+        o_1x2 = d_1x2 if isinstance(d_1x2, Mapping) else {}
+        o_ou25 = d_ou25 if isinstance(d_ou25, Mapping) else {}
+        o_btts = d_btts if isinstance(d_btts, Mapping) else {}
+
+        odd_h = _extract_valid_odd(o_1x2.get("1"))
+        odd_d = _extract_valid_odd(o_1x2.get("X") or o_1x2.get("0"))
+        odd_a = _extract_valid_odd(o_1x2.get("2"))
+        odd_over = _extract_valid_odd(o_ou25.get("Üst") or o_ou25.get("Over"))
+        odd_under = _extract_valid_odd(o_ou25.get("Alt") or o_ou25.get("Under"))
+        odd_btts_y = _extract_valid_odd(
+            o_btts.get("KG Var") or o_btts.get("Var") or o_btts.get("Yes")
+        )
+        odd_btts_n = _extract_valid_odd(
+            o_btts.get("KG Yok") or o_btts.get("Yok") or o_btts.get("No")
+        )
+
+        iddaa_odd_fields: dict[str, float] = {}
+        if odd_h is not None:
+            iddaa_odd_fields["odds_home"] = odd_h
+        if odd_d is not None:
+            iddaa_odd_fields["odds_draw"] = odd_d
+        if odd_a is not None:
+            iddaa_odd_fields["odds_away"] = odd_a
+        if odd_over is not None:
+            iddaa_odd_fields["odds_over25"] = odd_over
+        if odd_under is not None:
+            iddaa_odd_fields["odds_under25"] = odd_under
+        if odd_btts_y is not None:
+            iddaa_odd_fields["odds_btts_yes"] = odd_btts_y
+        if odd_btts_n is not None:
+            iddaa_odd_fields["odds_btts_no"] = odd_btts_n
+
+        if pair in out:
+            if not iddaa_odd_fields and mbs_val is None:
+                continue
+            existing = out[pair]
+            prev_src = str(existing.get("odds_source") or "TheOddsAPI").strip()
+            if prev_src == "Football-Data":
+                existing["odds_source"] = "Football-Data+Iddaa-TR"
+            elif not prev_src.endswith("Iddaa-TR"):
+                existing["odds_source"] = "TheOddsAPI+Iddaa-TR"
+            if mbs_val is not None:
+                existing["mbs"] = mbs_val
+            if odd_h is not None and odd_d is not None and odd_a is not None:
+                for k_old in (
+                    "odds_home",
+                    "odds_draw",
+                    "odds_away",
+                    "odds_over25",
+                    "odds_under25",
+                    "odds_btts_yes",
+                    "odds_btts_no",
+                ):
+                    existing.pop(k_old, None)
+            existing.update(iddaa_odd_fields)
+            if (
+                existing.get("p_over25") is None
+                and odd_over is not None
+                and odd_under is not None
+            ):
+                ou_probs = devig_two_way(odd_over, odd_under)
+                if ou_probs is not None:
+                    existing["p_over25"] = round(ou_probs[0], 6)
+                    existing["p_under25"] = round(ou_probs[1], 6)
+        elif odd_h is not None and odd_d is not None and odd_a is not None:
+            p_h, p_d, p_a = devig_power((odd_h, odd_d, odd_a))
+            new_entry: dict[str, Any] = {
+                "p_home": round(p_h, 6),
+                "p_draw": round(p_d, 6),
+                "p_away": round(p_a, 6),
+                "bookmakers_count": 1.0,
+                "bookmaker_count": 1,
+                "odds_source": IDDAA_TR_SOURCE_NAME,
+                **iddaa_odd_fields,
+            }
+            if mbs_val is not None:
+                new_entry["mbs"] = mbs_val
+            if odd_over is not None and odd_under is not None:
+                ou_probs = devig_two_way(odd_over, odd_under)
+                if ou_probs is not None:
+                    new_entry["p_over25"] = round(ou_probs[0], 6)
+                    new_entry["p_under25"] = round(ou_probs[1], 6)
+            out[pair] = new_entry
+
+    return out
+
+
 @dataclass(slots=True)
 class LeaguePipelineResult:
     league: League
@@ -181,7 +334,7 @@ class LeaguePipelineResult:
     injuries: list[Injury]
     persisted: bool
     team_metrics: dict[int, TeamMultiSourceMetrics] = field(default_factory=dict)
-    market_odds: dict[tuple[int, int], dict[str, float]] = field(default_factory=dict)
+    market_odds: dict[tuple[int, int], dict[str, Any]] = field(default_factory=dict)
     iddaa_odds: dict[tuple[int, int], dict[str, Any]] = field(default_factory=dict)
     sources_used: list[str] = field(default_factory=lambda: ["Transfermarkt"])
     sources_total: int = 5
@@ -210,7 +363,7 @@ class PipelineResult:
     matches: list[Match] = field(default_factory=list)
     injuries: list[Injury] = field(default_factory=list)
     team_metrics: dict[int, TeamMultiSourceMetrics] = field(default_factory=dict)
-    market_odds: dict[tuple[int, int], dict[str, float]] = field(default_factory=dict)
+    market_odds: dict[tuple[int, int], dict[str, Any]] = field(default_factory=dict)
     iddaa_odds: dict[tuple[int, int], dict[str, Any]] = field(default_factory=dict)
     sources_used: list[str] = field(default_factory=list)
     sources_total: int = 5
@@ -1249,7 +1402,7 @@ class IngestionPipeline:
             injury_models.append(inj_model)
 
         team_metrics: dict[int, TeamMultiSourceMetrics] = {}
-        market_odds: dict[tuple[int, int], dict[str, float]] = {}
+        market_odds: dict[tuple[int, int], dict[str, Any]] = {}
         iddaa_odds: dict[tuple[int, int], dict[str, Any]] = {}
         sources_total = 5
 
@@ -1372,6 +1525,7 @@ class IngestionPipeline:
                 iddaa_matches=iddaa_matches,
                 market_odds=market_odds,
             )
+            market_odds = enrich_market_odds_with_iddaa(market_odds, iddaa_odds)
             sources_used = _order_sources(sources_used)
             sources_total = max(5, len(source_diagnostics), len(sources_used))
 

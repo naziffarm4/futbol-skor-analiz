@@ -690,11 +690,11 @@ def build_market_odds_map(
     resolver: TeamAliasResolver | None = None,
     odds_data: TheOddsLeagueData | None = None,
     football_data: FootballDataLeagueData | None = None,
-) -> dict[tuple[int, int], dict[str, float]]:
+) -> dict[tuple[int, int], dict[str, Any]]:
     """(home_team_id, away_team_id) anahtarlı marjsız piyasa olasılık haritası üretir."""
     alias = resolver or TeamAliasResolver(teams)
     alias.register_teams(teams)
-    market_map: dict[tuple[int, int], dict[str, float]] = {}
+    market_map: dict[tuple[int, int], dict[str, Any]] = {}
 
     if football_data is not None:
         for fm in football_data.matches:
@@ -712,6 +712,7 @@ def build_market_odds_map(
                 "p_draw": p_d,
                 "p_away": p_a,
                 "bookmakers_count": 1.0,
+                "odds_source": "Football-Data",
             }
 
     if odds_data is not None:
@@ -720,11 +721,12 @@ def build_market_odds_map(
             aid = alias.resolve_team_id(om.away_team)
             if hid is None or aid is None or hid == aid:
                 continue
-            entry: dict[str, float] = {
+            entry: dict[str, Any] = {
                 "p_home": om.p_home,
                 "p_draw": om.p_draw,
                 "p_away": om.p_away,
                 "bookmakers_count": float(om.bookmakers_count),
+                "odds_source": "TheOddsAPI",
             }
             if om.p_over25 is not None and om.p_under25 is not None:
                 entry["p_over25"] = om.p_over25

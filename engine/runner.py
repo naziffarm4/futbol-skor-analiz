@@ -275,6 +275,7 @@ def run_full_cycle(
     all_league_sources: dict[str, dict[str, Any]] = {}
     all_team_metrics: dict[Any, Any] = {}
     all_market_odds: dict[Any, Any] = {}
+    all_iddaa_odds: dict[Any, Any] = {}
 
     try:
         for lid in target_leagues:
@@ -287,6 +288,7 @@ def run_full_cycle(
                 ing_res = pipeline.run_league(lid, persist=persist)
                 ing_team_metrics = getattr(ing_res, "team_metrics", None)
                 ing_market_odds = getattr(ing_res, "market_odds", None)
+                ing_iddaa_odds = getattr(ing_res, "iddaa_odds", None)
                 pred_kwargs: dict[str, Any] = {
                     "matches": ing_res.matches,
                     "injuries": ing_res.injuries,
@@ -302,6 +304,8 @@ def run_full_cycle(
                     pred_kwargs["market_odds"] = ing_market_odds
                     if isinstance(ing_market_odds, Mapping):
                         all_market_odds.update(ing_market_odds)
+                if isinstance(ing_iddaa_odds, Mapping) and ing_iddaa_odds:
+                    all_iddaa_odds.update(ing_iddaa_odds)
                 if calibration_temperature is not None:
                     pred_kwargs["calibration_temperature"] = float(calibration_temperature)
 
@@ -389,6 +393,8 @@ def run_full_cycle(
             _try_assign_ingestion_attr(combined_ingestion, "team_metrics", all_team_metrics)
         if all_market_odds:
             _try_assign_ingestion_attr(combined_ingestion, "market_odds", all_market_odds)
+        if all_iddaa_odds:
+            _try_assign_ingestion_attr(combined_ingestion, "iddaa_odds", all_iddaa_odds)
         if all_sources_used:
             _try_assign_ingestion_attr(combined_ingestion, "sources_used", all_sources_used)
         _try_assign_ingestion_attr(combined_ingestion, "sources_total", sources_total)

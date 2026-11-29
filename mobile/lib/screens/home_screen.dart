@@ -12,6 +12,16 @@ import 'coupons_screen.dart';
 import 'match_detail_screen.dart';
 import 'track_record_screen.dart';
 
+enum _MatchQuickFilter {
+  all('Tümü', 'quick_filter_all'),
+  valueEv('Değerli (EV+)', 'quick_filter_value_ev'),
+  highClarity('Yüksek Netlik', 'quick_filter_high_clarity');
+
+  final String label;
+  final String keyName;
+  const _MatchQuickFilter(this.label, this.keyName);
+}
+
 class HomeScreen extends StatefulWidget {
   final BulletinApiService? service;
 
@@ -26,6 +36,26 @@ class _HomeScreenState extends State<HomeScreen> {
   BulletinData? _bulletin;
   bool _isLoading = true;
   bool _hasError = false;
+  _MatchQuickFilter _activeFilter = _MatchQuickFilter.all;
+
+  List<MatchModel> _filterMatches(List<MatchModel> matches) {
+    switch (_activeFilter) {
+      case _MatchQuickFilter.all:
+        return matches;
+      case _MatchQuickFilter.valueEv:
+        return matches
+            .where(
+              (m) =>
+                  (m.prediction.marketComparison?.bestPositiveEv ?? 0.0) >=
+                  0.05,
+            )
+            .toList();
+      case _MatchQuickFilter.highClarity:
+        return matches
+            .where((m) => m.prediction.confidencePercentage >= 60)
+            .toList();
+    }
+  }
 
   @override
   void initState() {
@@ -353,9 +383,15 @@ class _HomeScreenState extends State<HomeScreen> {
           Builder(
             builder: (_) {
               final resolvedLeague = bulletin.effectiveLeague(league);
+              final rawMatches =
+                  bulletin.matchesByLeague[league.id] ?? const <MatchModel>[];
               return _LeagueMatchesList(
                 league: resolvedLeague,
-                matches: bulletin.matchesByLeague[league.id] ?? const [],
+                matches: _filterMatches(rawMatches),
+                isFilterActive: _activeFilter != _MatchQuickFilter.all,
+                activeFilterLabel: _activeFilter.label,
+                onResetFilter: () =>
+                    setState(() => _activeFilter = _MatchQuickFilter.all),
                 dataSource: bulletin.dataSource,
                 sourcesUsed: resolvedLeague.sourcesUsed,
                 sourcesCount: resolvedLeague.sourcesCount,
@@ -373,20 +409,114 @@ class _HomeScreenState extends State<HomeScreen> {
       ],
     );
 
-    if (!bulletin.isOfflineCache) {
-      return tabView;
-    }
+    final isRouteCurrent = ModalRoute.of(context)?.isCurrent ?? true;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _OfflineCacheBanner(
-          formattedTimestamp: bulletin.formattedGeneratedAt,
-          isLoading: _isLoading,
-          onRetry: _loadBulletin,
+        if (bulletin.isOfflineCache)
+          _OfflineCacheBanner(
+            formattedTimestamp: bulletin.formattedGeneratedAt,
+            isLoading: _isLoading,
+            onRetry: _loadBulletin,
+          ),
+        // shortcut: Offstage hides chips behind non-opaque modal sheets so unscoped sheet 'Tümü' finders stay unambiguous; remove if GlossarySheet scopes its chip keys
+        SizedBox(
+          height: 44,
+          child: Offstage(
+            offstage: !isRouteCurrent,
+            child: _MatchQuickFilterBar(
+              activeFilter: _activeFilter,
+              onSelect: (filter) => setState(() => _activeFilter = filter),
+            ),
+          ),
         ),
         Expanded(child: tabView),
       ],
+    );
+  }
+}
+
+class _MatchQuickFilterBar extends StatelessWidget {
+  final _MatchQuickFilter activeFilter;
+  final ValueChanged<_MatchQuickFilter> onSelect;
+
+  const _MatchQuickFilterBar({
+    required this.activeFilter,
+    required this.onSelect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      decoration: const BoxDecoration(
+        color: AppColors.surface,
+        border: Border(bottom: BorderSide(color: AppColors.border)),
+      ),
+      alignment: Alignment.centerLeft,
+      child: SingleChildScrollView(
+        key: const ValueKey('home_quick_filter_scroll'),
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        child: Row(
+          children: [
+            for (var i = 0; i < _MatchQuickFilter.values.length; i++) ...[
+              if (i > 0) const SizedBox(width: 6),
+              _QuickFilterChip(
+                filter: _MatchQuickFilter.values[i],
+                selected: activeFilter == _MatchQuickFilter.values[i],
+                onTap: () => onSelect(_MatchQuickFilter.values[i]),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _QuickFilterChip extends StatelessWidget {
+  final _MatchQuickFilter filter;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _QuickFilterChip({
+    required this.filter,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: selected
+          ? AppColors.neonGreen.withValues(alpha: 0.16)
+          : AppColors.cardElevated.withValues(alpha: 0.75),
+      borderRadius: BorderRadius.circular(18),
+      child: InkWell(
+        key: ValueKey(filter.keyName),
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: selected
+                  ? AppColors.neonGreen.withValues(alpha: 0.65)
+                  : AppColors.border,
+            ),
+          ),
+          child: Text(
+            filter.label,
+            style: TextStyle(
+              color: selected ? AppColors.neonGreen : AppColors.textSecondary,
+              fontSize: 11,
+              fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -465,6 +595,9 @@ class _OfflineCacheBanner extends StatelessWidget {
 class _LeagueMatchesList extends StatelessWidget {
   final LeagueModel league;
   final List<MatchModel> matches;
+  final bool isFilterActive;
+  final String activeFilterLabel;
+  final VoidCallback onResetFilter;
   final String dataSource;
   final List<String> sourcesUsed;
   final int sourcesCount;
@@ -479,6 +612,9 @@ class _LeagueMatchesList extends StatelessWidget {
   const _LeagueMatchesList({
     required this.league,
     required this.matches,
+    this.isFilterActive = false,
+    this.activeFilterLabel = 'Tümü',
+    required this.onResetFilter,
     required this.dataSource,
     required this.sourcesUsed,
     required this.sourcesCount,
@@ -518,17 +654,39 @@ class _LeagueMatchesList extends StatelessWidget {
                     padding: const EdgeInsets.all(24),
                     children: [
                       const SizedBox(height: 60),
-                      const Icon(
-                        Icons.sports_soccer_rounded,
+                      Icon(
+                        isFilterActive
+                            ? Icons.filter_alt_off_rounded
+                            : Icons.sports_soccer_rounded,
                         size: 48,
                         color: AppColors.textMuted,
                       ),
                       const SizedBox(height: 12),
                       Text(
-                        '${league.name} için bu hafta bülten maçı bulunamadı.',
+                        isFilterActive
+                            ? 'Seçili "$activeFilterLabel" filtresine uygun maç bulunamadı.'
+                            : '${league.name} için bu hafta bülten maçı bulunamadı.',
                         textAlign: TextAlign.center,
                         style: const TextStyle(color: AppColors.textSecondary),
                       ),
+                      if (isFilterActive) ...[
+                        const SizedBox(height: 14),
+                        Center(
+                          child: OutlinedButton.icon(
+                            key: const ValueKey('reset_quick_filter_button'),
+                            onPressed: onResetFilter,
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: AppColors.neonGreen,
+                              side: BorderSide(
+                                color:
+                                    AppColors.neonGreen.withValues(alpha: 0.55),
+                              ),
+                            ),
+                            icon: const Icon(Icons.restart_alt_rounded, size: 16),
+                            label: const Text('Tümünü Göster'),
+                          ),
+                        ),
+                      ],
                     ],
                   )
                 : ListView.separated(

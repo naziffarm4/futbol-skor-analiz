@@ -196,6 +196,22 @@ class MarketComparison(BaseModel):
     edge_draw: float = 0.0
     edge_away: float = 0.0
     edge_over25: float | None = None
+    odds_source: str | None = None
+    mbs: int | None = Field(default=None, ge=1, le=5)
+    odds_home: float | None = Field(default=None, gt=1.0)
+    odds_draw: float | None = Field(default=None, gt=1.0)
+    odds_away: float | None = Field(default=None, gt=1.0)
+    odds_over25: float | None = Field(default=None, gt=1.0)
+    odds_under25: float | None = Field(default=None, gt=1.0)
+    odds_btts_yes: float | None = Field(default=None, gt=1.0)
+    odds_btts_no: float | None = Field(default=None, gt=1.0)
+    ev_home: float | None = None
+    ev_draw: float | None = None
+    ev_away: float | None = None
+    ev_over25: float | None = None
+    ev_under25: float | None = None
+    ev_btts_yes: float | None = None
+    ev_btts_no: float | None = None
 
 
 class Prediction(DBModel):

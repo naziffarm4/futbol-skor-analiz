@@ -76,6 +76,7 @@ class MatchCard extends StatelessWidget {
     final confidence = match.prediction.confidencePercentage;
     final confColor = _confidenceColor(confidence);
     final missingCount = match.totalMissingPlayers;
+    final bestPositiveEv = match.prediction.marketComparison?.bestPositiveEv;
 
     return Card(
       clipBehavior: Clip.antiAlias,
@@ -360,6 +361,29 @@ class MatchCard extends StatelessWidget {
                             ),
                           ),
                         ),
+                        if (bestPositiveEv != null && bestPositiveEv >= 0.05)
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: AppColors.neonGreen.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color:
+                                    AppColors.neonGreen.withValues(alpha: 0.48),
+                              ),
+                            ),
+                            child: Text(
+                              'Değer +%${(bestPositiveEv * 100).round()}',
+                              style: const TextStyle(
+                                color: AppColors.neonGreen,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                          ),
                       ],
                     ),
                   ),

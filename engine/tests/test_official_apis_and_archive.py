@@ -335,11 +335,14 @@ class QuotaAndAdaptersTests(unittest.TestCase):
             base_url="https://v3.football.api-sports.io",
             transport=httpx.MockTransport(handler),
         )
-        with ApiFootballAdapter(
-            api_key=FAKE_AF_KEY,
-            client=client,
-            tracker=self.tracker,
-        ) as adapter:
+        with (
+            patch.dict(os.environ, {"API_FOOTBALL_PAID_PLAN": "true"}, clear=False),
+            ApiFootballAdapter(
+                api_key=FAKE_AF_KEY,
+                client=client,
+                tracker=self.tracker,
+            ) as adapter,
+        ):
             data1, diag1 = adapter.fetch_league(
                 LeagueId.SUPER_LIG,
                 season="2026-2027",
@@ -383,7 +386,10 @@ class QuotaAndAdaptersTests(unittest.TestCase):
             base_url="https://v3.football.api-sports.io",
             transport=httpx.MockTransport(handler),
         )
-        with ApiFootballAdapter(api_key=FAKE_AF_KEY, client=client, tracker=self.tracker) as adapter:
+        with (
+            patch.dict(os.environ, {"API_FOOTBALL_PAID_PLAN": "true"}, clear=False),
+            ApiFootballAdapter(api_key=FAKE_AF_KEY, client=client, tracker=self.tracker) as adapter,
+        ):
             data, diag = adapter.fetch_league(LeagueId.SUPER_LIG, season="2026-2027")
         client.close()
 
@@ -391,6 +397,62 @@ class QuotaAndAdaptersTests(unittest.TestCase):
         self.assertFalse(diag["ok"])
         self.assertIn("Free plans do not have access", diag["error"] or "")
         self.assertEqual(calls, 1)  # /injuries çağrılmaz
+
+    def test_api_football_free_plan_season_guard_skips_post_2024_without_http_call(self) -> None:
+        calls = 0
+
+        def handler(_: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            return httpx.Response(200, json=MOCK_AF_FIXTURES_PAYLOAD)
+
+        client = httpx.Client(
+            base_url="https://v3.football.api-sports.io",
+            transport=httpx.MockTransport(handler),
+        )
+        with (
+            patch.dict(os.environ, {"API_FOOTBALL_PAID_PLAN": ""}, clear=False),
+            ApiFootballAdapter(
+                api_key=FAKE_AF_KEY,
+                client=client,
+                tracker=self.tracker,
+                fetch_injuries=False,
+            ) as adapter,
+        ):
+            # 1) Ücretsiz planda 2026 sezonu HTTP isteği atılmadan dürüst notla atlanır
+            data_skip, diag_skip = adapter.fetch_league(LeagueId.SUPER_LIG, season="2026-2027")
+            self.assertEqual(calls, 0)
+            self.assertIsNone(data_skip)
+            self.assertFalse(diag_skip["ok"])
+            self.assertEqual(
+                diag_skip["note"],
+                "Ücretsiz plan 2022–2024 ile sınırlı; 2026 sezonu için atlandı",
+            )
+
+            # 2) season <= 2024 olduğunda ücretsiz planda normal HTTP isteği atılır
+            data_2024, diag_2024 = adapter.fetch_league(LeagueId.SUPER_LIG, season="2024-2025")
+            self.assertEqual(calls, 1)
+            self.assertIsNotNone(data_2024)
+            self.assertTrue(diag_2024["ok"])
+
+        # 3) API_FOOTBALL_PAID_PLAN=true olduğunda 2026 sezonu için HTTP isteği atılır
+        with (
+            patch.dict(os.environ, {"API_FOOTBALL_PAID_PLAN": "true"}, clear=False),
+            ApiFootballAdapter(
+                api_key=FAKE_AF_KEY,
+                client=client,
+                tracker=self.tracker,
+                fetch_injuries=False,
+            ) as paid_adapter,
+        ):
+            data_paid, diag_paid = paid_adapter.fetch_league(
+                LeagueId.PREMIER_LEAGUE, season="2026-2027"
+            )
+            self.assertEqual(calls, 2)
+            self.assertIsNotNone(data_paid)
+            self.assertTrue(diag_paid["ok"])
+
+        client.close()
 
     def test_the_odds_api_devigging_quota_guard_and_key_redaction(self) -> None:
         calls = 0

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import time
 from collections.abc import Mapping
@@ -455,6 +456,7 @@ class ApiFootballAdapter:
     SOURCE_NAME = "API-Football"
     BASE_URL = "https://v3.football.api-sports.io"
     PROVIDER_ID = "api_football"
+    FREE_PLAN_MAX_SEASON = 2024
 
     def __init__(
         self,
@@ -465,9 +467,11 @@ class ApiFootballAdapter:
         cache_ttl_seconds: float = 21600.0,
         timeout: float = 15.0,
         fetch_injuries: bool = True,
+        paid_plan: bool | None = None,
     ) -> None:
         resolved_key = api_key if api_key is not None else Settings.from_env().api_football_key
         self._api_key = resolved_key.strip()
+        self._paid_plan = paid_plan
         self.tracker = tracker or QuotaBudgetTracker(default_ttl_seconds=cache_ttl_seconds)
         self.cache_ttl_seconds = cache_ttl_seconds
         self.fetch_injuries = fetch_injuries
@@ -575,6 +579,22 @@ class ApiFootballAdapter:
                     ok=False,
                     url=diag_url,
                     note="API_FOOTBALL_KEY tanımlı değil; resmi API atlandı",
+                ),
+            )
+
+        is_paid_plan = (
+            self._paid_plan
+            if self._paid_plan is not None
+            else os.getenv("API_FOOTBALL_PAID_PLAN", "").strip().lower() == "true"
+        )
+        if not is_paid_plan and season_year > self.FREE_PLAN_MAX_SEASON:
+            return (
+                None,
+                make_source_diagnostic(
+                    self.SOURCE_NAME,
+                    ok=False,
+                    url=diag_url,
+                    note=f"Ücretsiz plan 2022–{self.FREE_PLAN_MAX_SEASON} ile sınırlı; {season_year} sezonu için atlandı",
                 ),
             )
 
