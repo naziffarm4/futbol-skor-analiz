@@ -631,6 +631,7 @@ class MarketComparisonCard extends StatelessWidget {
             if (over25MarketText != null && effectiveEdgeOver25 != null) ...[
               const SizedBox(height: 8),
               Container(
+                key: const ValueKey('consensus_ou25_row'),
                 padding: const EdgeInsets.symmetric(
                   horizontal: 10,
                   vertical: 8,
@@ -640,37 +641,59 @@ class MarketComparisonCard extends StatelessWidget {
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(color: AppColors.border),
                 ),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Text(
-                      '2.5 Üst',
-                      style: TextStyle(
-                        color: AppColors.textPrimary,
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          'Model: ${prediction.pOver25Text} • Piyasa: $over25MarketText',
-                          style: const TextStyle(
-                            color: AppColors.textSecondary,
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
+                    const Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          '2.5 Üst',
+                          style: TextStyle(
+                            color: AppColors.textPrimary,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w800,
                           ),
                         ),
-                      ),
+                        _ExperimentalMarketBadge(
+                          key: ValueKey('experimental_badge_consensus_ou25'),
+                        ),
+                      ],
                     ),
-                    const SizedBox(width: 8),
-                    _EdgeBadge(
-                      edge: effectiveEdgeOver25,
-                      text: MarketComparisonModel.formatEdgePoints(
-                        effectiveEdgeOver25,
-                      ),
+                    const SizedBox(height: 5),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              'Model: ${prediction.pOver25Text} • Piyasa: $over25MarketText',
+                              style: const TextStyle(
+                                color: AppColors.textSecondary,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          flex: 0,
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: _EdgeBadge(
+                              edge: effectiveEdgeOver25,
+                              text: MarketComparisonModel.formatEdgePoints(
+                                effectiveEdgeOver25,
+                              ),
+                              isExperimental: true,
+                            ),
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
@@ -682,6 +705,34 @@ class MarketComparisonCard extends StatelessWidget {
               const SizedBox(height: 10),
               _IddaaOfficialOddsSection(comparison: comparison),
             ],
+            const SizedBox(height: 10),
+            const Row(
+              key: ValueKey('market_simulation_disclaimer'),
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: EdgeInsets.only(top: 1.5),
+                  child: Icon(
+                    Icons.info_outline_rounded,
+                    size: 12.5,
+                    color: AppColors.textMuted,
+                  ),
+                ),
+                SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    'Sanal simülasyon ve istatistiksel kıyas amaçlıdır; yatırım veya bahis tavsiyesi değildir.',
+                    softWrap: true,
+                    style: TextStyle(
+                      color: AppColors.textMuted,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w500,
+                      height: 1.3,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
       ),
@@ -699,11 +750,13 @@ class _IddaaOfficialOddsSection extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final secondaryMarkets = <(String, double, double?)>[
+    final ou25Markets = <(String, double, double?)>[
       if (comparison.oddsOver25 != null)
         ('2.5 Üst', comparison.oddsOver25!, comparison.evOver25),
       if (comparison.oddsUnder25 != null)
         ('2.5 Alt', comparison.oddsUnder25!, comparison.evUnder25),
+    ];
+    final bttsMarkets = <(String, double, double?)>[
       if (comparison.oddsBttsYes != null)
         ('KG Var', comparison.oddsBttsYes!, comparison.evBttsYes),
       if (comparison.oddsBttsNo != null)
@@ -827,22 +880,105 @@ class _IddaaOfficialOddsSection extends StatelessWidget {
             ),
           ],
         ),
-        if (secondaryMarkets.isNotEmpty) ...[
+        if (ou25Markets.isNotEmpty) ...[
           const SizedBox(height: 8),
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final (label, odds, ev) in secondaryMarkets)
-                _IddaaSecondaryOddTile(
-                  label: label,
-                  odds: odds,
-                  ev: ev,
-                ),
-            ],
+          _ExperimentalSecondaryMarketGroup(
+            key: const ValueKey('experimental_ou25_section'),
+            title: '2.5 Üst / Alt',
+            badgeKey: const ValueKey('experimental_badge_ou25'),
+            markets: ou25Markets,
+          ),
+        ],
+        if (bttsMarkets.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          _ExperimentalSecondaryMarketGroup(
+            key: const ValueKey('experimental_btts_section'),
+            title: 'KG Var / Yok',
+            badgeKey: const ValueKey('experimental_badge_btts'),
+            markets: bttsMarkets,
           ),
         ],
       ],
+    );
+  }
+}
+
+class _ExperimentalSecondaryMarketGroup extends StatelessWidget {
+  final String title;
+  final Key badgeKey;
+  final List<(String, double, double?)> markets;
+
+  const _ExperimentalSecondaryMarketGroup({
+    super.key,
+    required this.title,
+    required this.badgeKey,
+    required this.markets,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              title,
+              style: const TextStyle(
+                color: AppColors.textSecondary,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            _ExperimentalMarketBadge(key: badgeKey),
+          ],
+        ),
+        const SizedBox(height: 5),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final (label, odds, ev) in markets)
+              _IddaaSecondaryOddTile(
+                label: label,
+                odds: odds,
+                ev: ev,
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _ExperimentalMarketBadge extends StatelessWidget {
+  const _ExperimentalMarketBadge({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5.5, vertical: 1.5),
+      decoration: BoxDecoration(
+        color: AppColors.neonOrange.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(
+          color: AppColors.neonOrange.withValues(alpha: 0.45),
+        ),
+      ),
+      child: const Text(
+        'Deneysel',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          color: AppColors.neonOrange,
+          fontSize: 9.5,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 0.15,
+        ),
+      ),
     );
   }
 }
@@ -929,17 +1065,15 @@ class _IddaaSecondaryOddTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final hasPosEv = ev != null && ev! > 0.0;
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 280),
+      constraints: const BoxConstraints(maxWidth: 260),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
         decoration: BoxDecoration(
-          color: hasPosEv
-              ? AppColors.neonGreen.withValues(alpha: 0.08)
-              : AppColors.cardElevated.withValues(alpha: 0.65),
+          color: AppColors.cardElevated.withValues(alpha: 0.65),
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
             color: hasPosEv
-                ? AppColors.neonGreen.withValues(alpha: 0.45)
+                ? AppColors.neonOrange.withValues(alpha: 0.42)
                 : AppColors.border,
           ),
         ),
@@ -959,8 +1093,8 @@ class _IddaaSecondaryOddTile extends StatelessWidget {
               const SizedBox(width: 5),
               Text(
                 odds.toStringAsFixed(2),
-                style: TextStyle(
-                  color: hasPosEv ? AppColors.neonGreen : AppColors.textPrimary,
+                style: const TextStyle(
+                  color: AppColors.textPrimary,
                   fontSize: 12,
                   fontWeight: FontWeight.w900,
                 ),
@@ -969,6 +1103,7 @@ class _IddaaSecondaryOddTile extends StatelessWidget {
                 const SizedBox(width: 5),
                 _PositiveEvPill(
                   text: _IddaaOfficialOddsSection._formatPositiveEv(ev!),
+                  isExperimental: true,
                 ),
               ],
             ],
@@ -981,24 +1116,29 @@ class _IddaaSecondaryOddTile extends StatelessWidget {
 
 class _PositiveEvPill extends StatelessWidget {
   final String text;
+  final bool isExperimental;
 
-  const _PositiveEvPill({required this.text});
+  const _PositiveEvPill({
+    required this.text,
+    this.isExperimental = false,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final accent = isExperimental ? AppColors.neonOrange : AppColors.neonGreen;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1.5),
       decoration: BoxDecoration(
-        color: AppColors.neonGreen.withValues(alpha: 0.16),
+        color: accent.withValues(alpha: 0.16),
         borderRadius: BorderRadius.circular(5),
         border: Border.all(
-          color: AppColors.neonGreen.withValues(alpha: 0.48),
+          color: accent.withValues(alpha: 0.48),
         ),
       ),
       child: Text(
         text,
-        style: const TextStyle(
-          color: AppColors.neonGreen,
+        style: TextStyle(
+          color: accent,
           fontSize: 10,
           fontWeight: FontWeight.w800,
         ),
@@ -1082,14 +1222,26 @@ class _MarketComparisonCell extends StatelessWidget {
 class _EdgeBadge extends StatelessWidget {
   final double edge;
   final String text;
+  final bool isExperimental;
 
   const _EdgeBadge({
     required this.edge,
     required this.text,
+    this.isExperimental = false,
   });
 
-  static (Color, Color, Color) _colorsForEdge(double edge) {
+  static (Color, Color, Color) _colorsForEdge(
+    double edge, {
+    required bool isExperimental,
+  }) {
     if (edge >= 0.02) {
+      if (isExperimental) {
+        return (
+          AppColors.neonBlue,
+          AppColors.neonBlue.withValues(alpha: 0.14),
+          AppColors.neonBlue.withValues(alpha: 0.42),
+        );
+      }
       return (
         AppColors.neonGreen,
         AppColors.neonGreen.withValues(alpha: 0.14),
@@ -1126,7 +1278,10 @@ class _EdgeBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (fg, bg, border) = _colorsForEdge(edge);
+    final (fg, bg, border) = _colorsForEdge(
+      edge,
+      isExperimental: isExperimental,
+    );
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
       decoration: BoxDecoration(

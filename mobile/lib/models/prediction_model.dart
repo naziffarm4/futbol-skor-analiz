@@ -151,14 +151,11 @@ class MarketComparisonModel {
   bool get hasIddaaOdds =>
       oddsHome != null && oddsDraw != null && oddsAway != null;
 
+  // Kanıtlanmış tek pazar 1X2'dir; deneysel OU25/BTTS EV rozeti veya filtre tetiklemez.
   List<(String, double?)> get _evCandidates => <(String, double?)>[
         ('MS 1', evHome),
         ('MS X', evDraw),
         ('MS 2', evAway),
-        ('2.5 Üst', evOver25),
-        ('2.5 Alt', evUnder25),
-        ('KG Var', evBttsYes),
-        ('KG Yok', evBttsNo),
       ];
 
   (String, double)? get _bestPositiveEvEntry {

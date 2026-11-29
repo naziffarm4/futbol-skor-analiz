@@ -4310,5 +4310,339 @@ void main() {
         expect(find.byKey(const ValueKey('term_badge_EV')), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'Test 37: GÖREV-22 1X2-only bestPositiveEv/Değer rozeti koruması ve 360x800 MarketComparisonCard Deneysel rozetleri sıfır taşmayla çalışır',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(() {
+          tester.view.resetPhysicalSize();
+          tester.view.resetDevicePixelRatio();
+        });
+
+        // 1. Yalnızca deneysel marketlerde (OU25, BTTS) pozitif EV varken 1X2 <= 0 veya null ise bestPositiveEv/bestValueSummary null olmalı
+        final expOnlyComp = MarketComparisonModel.fromJson(
+          const <String, dynamic>{
+            'p_home': 0.46,
+            'p_draw': 0.28,
+            'p_away': 0.26,
+            'p_over25': 0.52,
+            'bookmaker_count': 6,
+            'edge_home': -0.02,
+            'edge_draw': -0.01,
+            'edge_away': 0.03,
+            'edge_over25': 0.06,
+            'odds_source': 'TheOddsAPI+Iddaa-TR',
+            'mbs': 1,
+            'odds_home': 1.85,
+            'odds_draw': 3.20,
+            'odds_away': 3.40,
+            'odds_over25': 1.88,
+            'odds_under25': 1.86,
+            'odds_btts_yes': 1.82,
+            'odds_btts_no': 1.90,
+            'ev_home': -0.04,
+            'ev_draw': 0.0,
+            'ev_away': -0.08,
+            'ev_over25': 0.145,
+            'ev_under25': -0.120,
+            'ev_btts_yes': 0.118,
+            'ev_btts_no': -0.140,
+          },
+        );
+        expect(expOnlyComp.bestPositiveEv, isNull);
+        expect(expOnlyComp.bestValueSummary, isNull);
+
+        final null1x2EvComp = const MarketComparisonModel(
+          pHome: 0.45,
+          pDraw: 0.28,
+          pAway: 0.27,
+          bookmakerCount: 5,
+          edgeHome: 0.0,
+          edgeDraw: 0.0,
+          edgeAway: 0.0,
+          evHome: null,
+          evDraw: null,
+          evAway: null,
+          evOver25: 0.16,
+          evBttsYes: 0.12,
+        );
+        expect(null1x2EvComp.bestPositiveEv, isNull);
+        expect(null1x2EvComp.bestValueSummary, isNull);
+
+        // 1X2'de pozitif EV varken daha yüksek deneysel EV olsa bile yalnızca 1X2 seçilmeli
+        final proven1x2Comp = MarketComparisonModel.fromJson(
+          const <String, dynamic>{
+            'p_home': 0.48,
+            'p_draw': 0.27,
+            'p_away': 0.25,
+            'bookmaker_count': 6,
+            'odds_home': 1.95,
+            'odds_draw': 3.30,
+            'odds_away': 3.60,
+            'ev_home': 0.092,
+            'ev_draw': -0.05,
+            'ev_away': -0.10,
+            'ev_over25': 0.210,
+            'ev_btts_yes': 0.185,
+          },
+        );
+        expect(proven1x2Comp.bestPositiveEv, closeTo(0.092, 1e-9));
+        expect(proven1x2Comp.bestValueSummary, 'MS 1 • %+9.2 EV');
+
+        Map<String, dynamic> buildMatchJson({
+          required int id,
+          required String homeName,
+          required String awayName,
+          required Map<String, dynamic> marketComp,
+        }) {
+          return <String, dynamic>{
+            'id': id,
+            'league_id': 'super_lig',
+            'round': 15,
+            'match_date': '2026-11-30T19:00:00Z',
+            'status': 'SCHEDULED',
+            'home_team': <String, dynamic>{
+              'id': id * 10 + 1,
+              'name': homeName,
+              'short_name': 'EV',
+            },
+            'away_team': <String, dynamic>{
+              'id': id * 10 + 2,
+              'name': awayName,
+              'short_name': 'DEP',
+            },
+            'prediction': <String, dynamic>{
+              'id': id,
+              'match_id': id,
+              'predicted_ht_home_score': 1,
+              'predicted_ht_away_score': 0,
+              'predicted_home_score': 2,
+              'predicted_away_score': 1,
+              'ht_ft_prediction': '1/1',
+              'p_home': 0.52,
+              'p_draw': 0.26,
+              'p_away': 0.22,
+              'p_over25': 0.58,
+              'p_under25': 0.42,
+              'p_btts_yes': 0.61,
+              'p_btts_no': 0.39,
+              'confidence_rate': 0.55,
+              'market_comparison': marketComp,
+            },
+            'team_analysis': <String, dynamic>{
+              'id': id,
+              'match_id': id,
+              'match_overview_text': 'Analiz metni.',
+              'ht_ft_reasoning_text': 'İY/MS metni.',
+              'home_analysis_text': 'Ev analizi.',
+              'away_analysis_text': 'Deplasman analizi.',
+              'home_offense_rating': 72.0,
+              'home_defense_rating': 68.0,
+              'away_offense_rating': 69.0,
+              'away_defense_rating': 66.0,
+            },
+            'home_injuries': const <dynamic>[],
+            'away_injuries': const <dynamic>[],
+          };
+        }
+
+        final expOnlyMatch = MatchModel.fromJson(
+          buildMatchJson(
+            id: 2201,
+            homeName: 'Gaziantep Futbol Kulübü',
+            awayName: 'Çaykur Rizespor A.Ş.',
+            marketComp: const <String, dynamic>{
+              'p_home': 0.46,
+              'p_draw': 0.28,
+              'p_away': 0.26,
+              'p_over25': 0.52,
+              'bookmaker_count': 6,
+              'edge_home': 0.06,
+              'edge_draw': -0.02,
+              'edge_away': -0.04,
+              'edge_over25': 0.06,
+              'odds_source': 'TheOddsAPI+Iddaa-TR',
+              'mbs': 1,
+              'odds_home': 1.85,
+              'odds_draw': 3.20,
+              'odds_away': 3.40,
+              'odds_over25': 1.88,
+              'odds_under25': 1.86,
+              'odds_btts_yes': 1.82,
+              'odds_btts_no': 1.90,
+              'ev_home': -0.038,
+              'ev_draw': -0.168,
+              'ev_away': -0.252,
+              'ev_over25': 0.145,
+              'ev_under25': -0.219,
+              'ev_btts_yes': 0.110,
+              'ev_btts_no': -0.259,
+            },
+          ),
+        );
+
+        final provenMatch = MatchModel.fromJson(
+          buildMatchJson(
+            id: 2202,
+            homeName: 'Galatasaray',
+            awayName: 'Fenerbahçe',
+            marketComp: const <String, dynamic>{
+              'p_home': 0.45,
+              'p_draw': 0.28,
+              'p_away': 0.27,
+              'bookmaker_count': 6,
+              'odds_home': 2.10,
+              'odds_draw': 3.30,
+              'odds_away': 3.50,
+              'ev_home': 0.092,
+              'ev_draw': -0.142,
+              'ev_away': -0.230,
+              'ev_over25': 0.180,
+            },
+          ),
+        );
+
+        // MatchCard: yalnızca deneysel EV > 0 iken 'Değer +' rozeti ASLA basılmaz
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: MatchCard(match: expOnlyMatch, onTap: () {}),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.textContaining('Değer +'), findsNothing);
+
+        // MatchCard: 1X2 evHome > 0 (>= %5) iken 'Değer +%9' rozeti basılır (deneysel +%18 değil!)
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: MatchCard(match: provenMatch, onTap: () {}),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Değer +%9'), findsOneWidget);
+        expect(find.text('Değer +%18'), findsNothing);
+
+        // HomeScreen 'Değerli (EV+)' filtresi de yalnızca deneysel EV olan maçı dışarıda bırakır
+        final filterPayload =
+            jsonDecode(_buildCiFallbackBulletinJson()) as Map<String, dynamic>;
+        final firstLeague =
+            (filterPayload['leagues'] as List<dynamic>).first
+                as Map<String, dynamic>;
+        firstLeague['matches_count'] = 2;
+        firstLeague['matches'] = <Map<String, dynamic>>[
+          buildMatchJson(
+            id: 2201,
+            homeName: 'Gaziantep Futbol Kulübü',
+            awayName: 'Çaykur Rizespor A.Ş.',
+            marketComp: const <String, dynamic>{
+              'p_home': 0.46,
+              'p_draw': 0.28,
+              'p_away': 0.26,
+              'bookmaker_count': 6,
+              'odds_home': 1.85,
+              'odds_draw': 3.20,
+              'odds_away': 3.40,
+              'ev_home': -0.038,
+              'ev_draw': -0.168,
+              'ev_away': -0.252,
+              'ev_over25': 0.145,
+              'ev_btts_yes': 0.110,
+            },
+          ),
+          buildMatchJson(
+            id: 2202,
+            homeName: 'Galatasaray',
+            awayName: 'Fenerbahçe',
+            marketComp: const <String, dynamic>{
+              'p_home': 0.45,
+              'p_draw': 0.28,
+              'p_away': 0.27,
+              'bookmaker_count': 6,
+              'odds_home': 2.10,
+              'odds_draw': 3.30,
+              'odds_away': 3.50,
+              'ev_home': 0.092,
+              'ev_draw': -0.142,
+              'ev_away': -0.230,
+            },
+          ),
+        ];
+        final filterService = _createSuccessService(
+          utf8.encode(jsonEncode(filterPayload)),
+        );
+        await tester.pumpWidget(FutbolBulteniApp(service: filterService));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        await tester.tap(find.text('Değerli (EV+)'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text('Galatasaray'), findsOneWidget);
+        expect(find.text('Gaziantep Futbol Kulübü'), findsNothing);
+
+        // 2. 360x800 ekranda (1.3x metin ölçeği dahil) MarketComparisonCard hem 2.5 Üst / Alt hem KG Var / Yok bölümlerinde Deneysel rozetini ve simülasyon uyarısını sıfır taşmayla çizer
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.darkTheme,
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).copyWith(textScaler: const TextScaler.linear(1.3)),
+              child: child!,
+            ),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                padding: const EdgeInsets.all(16),
+                child: MarketComparisonCard(
+                  prediction: expOnlyMatch.prediction,
+                  comparison: expOnlyMatch.prediction.marketComparison!,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+
+        final ou25Section = find.byKey(
+          const ValueKey('experimental_ou25_section'),
+        );
+        final bttsSection = find.byKey(
+          const ValueKey('experimental_btts_section'),
+        );
+        expect(ou25Section, findsOneWidget);
+        expect(bttsSection, findsOneWidget);
+        expect(find.text('2.5 Üst / Alt'), findsOneWidget);
+        expect(find.text('KG Var / Yok'), findsOneWidget);
+        expect(
+          find.descendant(of: ou25Section, matching: find.text('Deneysel')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: bttsSection, matching: find.text('Deneysel')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('market_simulation_disclaimer')),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('yatırım veya bahis tavsiyesi değildir'),
+          findsOneWidget,
+        );
+      },
+    );
   });
 }
